@@ -19,10 +19,10 @@ from .datasource import fetch_usage
 from .draw import menu_icon, mix_color, rounded_rect
 from .fmt import (blend_snapshot, ease_out_cubic, fmt_money, fmt_tokens, lerp,
                   snapshot_values)
-from .theme import (DARK, DESIGN, DESIGN_W, FONT, FONT_FAMILY, LIGHT, MENU_W,
-                    MONO_FAMILY, NUM_FAMILY, NUM_FAMILY_LIGHT, NUM_SEMI,
-                    POPUP_H, POPUP_W, SECTION_TITLE_Y, SORT_H, SORT_OPTION_H,
-                    SORT_OPTIONS, SORT_PREFIX, TRANSPARENT, UI_SEMI, pick_theme)
+from .theme import (DESIGN, DESIGN_W, FONT, FONT_FAMILY, MENU_W, NUM_FAMILY,
+                    NUM_FAMILY_LIGHT, NUM_SEMI, POPUP_H, POPUP_W,
+                    SECTION_TITLE_Y, SORT_H, SORT_OPTION_H, SORT_OPTIONS,
+                    SORT_PREFIX, TRANSPARENT, pick_theme)
 from .ui_menu import MenuMixin
 from .ui_popup import PopupMixin
 from .ui_sort import SortMixin
@@ -35,7 +35,7 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
 
     def __init__(self):
         self.cfg = load_config()
-        self.theme = DARK if str(self.cfg.get("theme", "dark")).lower() != "light" else LIGHT
+        self.theme = pick_theme(self.cfg.get("theme", "dark"))
         self.scale = compute_scale(self.cfg)
         self.data = None
         self.error = None
