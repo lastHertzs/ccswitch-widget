@@ -12,9 +12,9 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -40,16 +40,18 @@ jobs:
           python - <<'PY'
           import ast, pathlib, sys
 
-          targets = [(3, 9), (3, 10), (3, 11), (3, 12), (3, 13)]
+          # feature_version 必须传 int (minor)。传 (3, 9) 元组只有 3.13+ 才支持，
+          # runner 上是 3.12，会抛 TypeError——这里踩过一次。
+          targets = [9, 10, 11, 12, 13]
           files = [pathlib.Path("usage_widget.py")] + sorted(pathlib.Path("ccsw").glob("*.py"))
           bad = 0
           for path in files:
               src = path.read_text(encoding="utf-8")
-              for ver in targets:
+              for minor in targets:
                   try:
-                      ast.parse(src, filename=str(path), feature_version=ver)
+                      ast.parse(src, filename=str(path), feature_version=minor)
                   except SyntaxError as exc:
-                      print(f"FAIL {path} @ {ver[0]}.{ver[1]}: {exc}")
+                      print(f"FAIL {path} @ 3.{minor}: {exc}")
                       bad = 1
           print(f"{len(files)} 个文件 × {len(targets)} 个版本，", "全部通过" if not bad else "存在不兼容语法")
           sys.exit(bad)
@@ -83,6 +85,11 @@ jobs:
                 config.example.json README.md LICENSE stage/ccswitch-widget/
           find stage -name "__pycache__" -type d -prune -exec rm -rf {} +
           find stage -name "*.pyc" -delete
+          # 关键文件缺一个就在这一步炸掉，不留半成品包
+          for f in usage_widget.py ccsw/widget.py ccsw/update.py ccsw/fx.py \
+                   start_widget.vbs tray.ico config.example.json; do
+            test -f "stage/ccswitch-widget/$f" || { echo "::error::缺少 $f"; exit 1; }
+          done
           # config.json 是本机运行时配置，绝不入包
           test ! -f stage/ccswitch-widget/config.json
           cd stage && 7z a -tzip ../ccswitch-widget-source.zip ccswitch-widget >/dev/null
