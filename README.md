@@ -55,8 +55,13 @@ cd ccswitch-widget
 python usage_widget.py
 ```
 
-> `start_widget.vbs` 里写死了 `pythonw.exe` 与脚本本身的绝对路径，换机器/换目录后需要改成你自己的路径。
-> 若 `pythonw.exe` 已在 `PATH` 中，也可以直接把脚本内容换成 `ws.Run "pythonw usage_widget.py", 0, False`。
+> `start_widget.vbs` 里不含任何绝对路径：它会自动定位自身所在目录，并以该目录为工作目录启动同目录下的 `usage_widget.py`。**前提是 `pythonw.exe` 在 `PATH` 中**（Windows 官方安装包勾选「Add Python to PATH」即满足）。
+>
+> 若 `pythonw.exe` 不在 `PATH`，把脚本最后一行改成它的完整路径即可：
+>
+> ```vbscript
+> ws.Run """D:\software\Python\pythonw.exe"" """ & dir & "\usage_widget.py""", 0, False
+> ```
 
 首次启动会自动生成 `config.json`（内容来自 `config.example.json`），并把挂件落在主屏右上角。
 
@@ -324,7 +329,7 @@ ScaledCanvas / get_monitors / TrayIcon
 
 ## 已知限制
 
-- `start_widget.vbs` 中的 Python 路径需按本机环境修改
+- `start_widget.vbs` 依赖 `pythonw.exe` 在 `PATH` 中；Python 是绿色版或未勾选「Add to PATH」时需手动指定完整路径
 - 由 agent 会话启动的 GUI 进程会随会话结束被回收，正式使用请自行双击启动脚本
 - 实时数据依赖 CC Switch 写入 `proxy_request_logs` 的时延，刷新间隔最小 3 秒，不追求秒级同步
 
