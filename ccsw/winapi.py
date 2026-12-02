@@ -15,7 +15,7 @@ from pathlib import Path
 
 import tkinter as tk
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+from .paths import ensure_data_dir, resource_dir
 
 
 # ===== 显示缩放：design px -> device px =====
@@ -96,6 +96,79 @@ class ScaledCanvas:
         return getattr(self._canvas, name)
 
 
+# ===== 单实例保护 =====
+# 命名互斥体是 Windows 上最可靠的做法：进程无论正常退出还是被杀，
+# 内核都会自动释放，不会留下"僵尸锁"文件。名字带 Local\ 前缀表示
+# 只在当前登录会话内有效——多用户同时登录各自开一个，互不干扰。
+MUTEX_NAME = "Local\\ccswitch-widget-single-instance"
+ERROR_ALREADY_EXISTS = 183
+
+# 必须持有句柄直到进程结束，否则 GC 掉就会释放锁，第二个实例又能进来
+_mutex_handle = None
+
+
+def acquire_single_instance(name=MUTEX_NAME):
+    """尝试成为唯一实例。已有实例在跑时返回 False。"""
+    global _mutex_handle
+    try:
+        k32 = ctypes.windll.kernel32
+        # CreateMutexW 返回 HANDLE（64 位下是 8 字节指针）：
+        # restype 不声明会被截成 32 位 int，后续 CloseHandle 拿到的是垃圾值。
+        k32.CreateMutexW.restype = wintypes.HANDLE
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        handle = k32.CreateMutexW(None, False, name)
+        # GetLastError 必须紧跟 CreateMutexW 调用，中间插入任何 Win32 调用都会覆盖它
+        err = ctypes.GetLastError()
+        if not handle:
+            # 创建失败（极端环境）不该阻止程序启动，放行总比打不开好
+            return True
+        if err == ERROR_ALREADY_EXISTS:
+            k32.CloseHandle(handle)
+            return False
+        # 句柄必须一直持有：一释放锁就没了，第二个实例立刻能进来
+        _mutex_handle = handle
+        return True
+    except Exception:
+        return True
+
+
+def activate_existing_window(title="CC Switch 今日用量"):
+    """把已运行实例的窗口提到最前，让用户感觉"点一下它就出来了"。
+
+    挂件是 overrideredirect + topmost 的窗口，不会自动获得焦点，
+    所以显式 SetForegroundWindow。用户在托盘/快捷方式上双击时，
+    当前进程拥有前台权限，这次调用通常能成功。
+
+    不能用 FindWindowW 直接按标题找：Tk 会给每个 Toplevel（右键菜单、
+    托盘小窗）都挂上同名窗口，其中有隐藏的，FindWindow 可能返回隐藏那个，
+    结果"点了没反应"。这里枚举全部同名窗口，只认可见的。
+    """
+    try:
+        u32 = ctypes.windll.user32
+        u32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        hits = []
+
+        def callback(hwnd, _lparam):
+            n = u32.GetWindowTextLengthW(hwnd)
+            if n:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                u32.GetWindowTextW(hwnd, buf, n + 1)
+                if buf.value == title and u32.IsWindowVisible(hwnd):
+                    hits.append(hwnd)
+            return True
+
+        u32.EnumWindows(enum_proc(callback), 0)
+        if not hits:
+            return False
+        hwnd = hits[0]
+        u32.BringWindowToTop(hwnd)
+        u32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
 # ===== 系统托盘（Shell_NotifyIcon，无第三方依赖）=====
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
 NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 0x1, 0x2, 0x4, 0x10
@@ -146,8 +219,14 @@ def make_tray_icon():
     image = dib
     entry = struct.pack("<BBBBHHII", S, S, 0, 0, 1, 32, len(image), 22)
     data = struct.pack("<HHH", 0, 1, 1) + entry + image
-    path = BASE_DIR / "tray.ico"
-    path.write_bytes(data)
+    # 写用户数据目录而非程序目录：装到 Program Files 时后者不可写
+    path = ensure_data_dir() / "tray.ico"
+    try:
+        path.write_bytes(data)
+    except OSError:
+        # 极端情况（磁盘满/只读）不该拖垮托盘，退回资源目录再试一次
+        path = resource_dir() / "tray.ico"
+        path.write_bytes(data)
     return str(path)
 
 

@@ -2,7 +2,7 @@
 
 一个常驻桌面的用量看板，实时显示 **CC Switch** 当日消耗：总成本、Token 消耗、缓存命中率与模型明细。
 
-零第三方依赖 —— 只用 Python 标准库 `tkinter` + `ctypes`，不需要 `pip install` 任何东西。
+零第三方运行时依赖 —— 只用标准库 `tkinter` + `ctypes`。装安装包的用户**不需要装 Python**，双击 `setup.exe` 即用。
 
 ![挂件主面板](docs/screenshot.png)
 
@@ -19,7 +19,9 @@
 - **无边框圆角 + 置顶**：头部图钉可切换置顶，整窗可自由拖拽（支持多屏）
 - **响应式缩放**：基于 design px + 缩放层，1920×1080 / 2560×1440 / 任意 DPI 下物理尺寸一致
 - **自动汇率**：启动时联网取 USD→CNY，失败静默回退，界面上标明汇率来源
-- **更新提示**：启动后检查新版本，有更新时页脚与菜单会提示（零 API 配额）
+- **一键安装**：`CCSwitchWidget-setup.exe` 双击即装，**无需预装 Python**，不弹 UAC
+- **自动更新**：启动后检查新版本，有更新时页脚与菜单会提示（零 API 配额）；点一下即下载并调起安装程序
+- **单实例**：重复双击不会叠出两个挂件，而是把已有窗口提到最前
 
 <p>
   <img src="docs/tray-popup.png" width="220" alt="托盘悬浮小窗">
@@ -35,8 +37,8 @@
 
 | 项目 | 要求 |
 |---|---|
-| 操作系统 | **Windows**（当前仅支持，见「跨平台」一节） |
-| Python | 3.9+（开发与验证环境为 3.14.4；CI 用 `ast` 逐版本校验 3.9–3.13 语法兼容） |
+| 操作系统 | **Windows 10/11 x64**（当前仅支持，见「跨平台」一节） |
+| Python | **装安装包的用户无需 Python**。仅源码运行/自己打包才需要 3.9+（开发环境 3.14.4；CI 用 `ast` 逐版本校验 3.9–3.13 语法兼容） |
 | 依赖 | 无。Tk 需随 Python 安装（Windows 官方安装包默认包含） |
 | 数据源 | 本机已运行 **CC Switch**，存在 `~/.cc-switch/cc-switch.db` |
 
@@ -44,19 +46,30 @@
 
 ## 快速开始
 
-### 方式一：下载 Release（推荐，无需 git）
+### 方式一：下载安装包（推荐，双击即用，无需 Python）
 
-从 [Releases](https://github.com/lastHertzs/ccswitch-widget/releases) 下载最新的 `ccswitch-widget-source.zip`，解压到任意目录，双击 `start_widget.vbs` 即可。
-
-需要 Python 3.9+ 且 `pythonw.exe` 在 `PATH` 中（官方安装包勾选「Add Python to PATH」即满足）。
+从 [Releases](https://github.com/lastHertzs/ccswitch-widget/releases) 下载 `CCSwitchWidget-setup.exe`，双击安装。
 
 这个链接始终指向最新版，可以收藏：
 
 ```
-https://github.com/lastHertzs/ccswitch-widget/releases/latest/download/ccswitch-widget-source.zip
+https://github.com/lastHertzs/ccswitch-widget/releases/latest/download/CCSwitchWidget-setup.exe
 ```
 
-### 方式二：克隆仓库
+安装位置与行为：
+
+| 项目 | 说明 |
+|---|---|
+| 程序目录 | `%LOCALAPPDATA%\Programs\CCSwitchWidget`（用户目录，**不弹 UAC**） |
+| 用户配置 | `%APPDATA%\ccswitch-widget\config.json`（升级、卸载都保留） |
+| 快捷方式 | 开始菜单默认创建；桌面图标与开机自启在安装时可勾选 |
+| 卸载 | 设置 → 应用 → 「CC Switch 用量挂件」，或用安装目录里的 `unins000.exe` |
+
+卸载只删程序目录，**不动** `%APPDATA%\ccswitch-widget`。要彻底清干净，卸载后手动删掉那个文件夹。
+
+升级安装直接再跑一遍新版 `setup.exe` 即可：安装程序靠固定 `AppId` 识别成同一个软件，不会出现两份；正在运行的挂件会被自动关闭再覆盖。
+
+### 方式二：克隆仓库（开发用）
 
 ```bash
 git clone https://github.com/lastHertzs/ccswitch-widget.git
@@ -81,7 +94,12 @@ python usage_widget.py
 
 首次启动会自动生成 `config.json`（内容来自 `config.example.json`），并把挂件落在主屏右上角。
 
+> 源码运行和安装版共用同一份配置：`%APPDATA%\ccswitch-widget\config.json`。
+> 两者不共用程序目录，所以换着跑不会互相干扰。
+
 退出方式：**右键任意位置的挂件 → 隐藏到托盘**，再**右键托盘图标 → 退出程序**。
+
+程序只允许运行一个实例。重复双击不会叠出两个挂件，而是把已有窗口提到最前。
 
 ---
 
@@ -135,17 +153,33 @@ python usage_widget.py
 
 ## 配置
 
-### 配置文件从哪来
+### 配置文件在哪
+
+**`%APPDATA%\ccswitch-widget\config.json`**
+
+完整路径一般是 `C:\Users\<你>\AppData\Roaming\ccswitch-widget\config.json`。
+
+复制到资源管理器地址栏即可直达：
+
+```
+%APPDATA%\ccswitch-widget
+```
+
+为什么放在这里而不是程序目录：
+
+- 安装版装在 `%LOCALAPPDATA%\Programs\CCSwitchWidget`，**升级安装会整个覆盖该目录**，配置跟着放就会每次升级都丢
+- 装到 `Program Files` 时程序目录不可写，写配置必然失败
+- 用户数据与程序分离是 Windows 的惯例，卸载也能保留设置
 
 仓库里只有模板 `config.example.json`，**真正的 `config.json` 不进版本控制**——它含窗口坐标这类机器相关状态，换台电脑就该是另一份。
 
-首次启动时程序会拿着模板自动生成 `config.json`，一般不需要你手动做什么。若想提前改配置，先复制一份：
+首次启动时程序会拿着模板自动生成 `config.json`，一般不需要你手动做什么。若想提前改配置：
 
 ```bash
-cp config.example.json config.json
+# 源码运行时（改的是你将要生成的那份）
+mkdir -p "%APPDATA%\ccswitch-widget"
+cp config.example.json "%APPDATA%\ccswitch-widget\config.json"
 ```
-
-> Windows 上在资源管理器里复制粘贴、重命名成 `config.json` 也一样。文件名必须是 `config.json`，且与 `usage_widget.py` 同级。
 
 `config.json` 缺失、损坏、或少了某个键，都会回退到默认值，所以也可以只手写你想改的那几项：
 
@@ -155,6 +189,8 @@ cp config.example.json config.json
   "theme": "light"
 }
 ```
+
+> 改完配置需要重启程序才生效（配置只在启动时读一次）。
 
 ### 配置项
 
@@ -254,23 +290,27 @@ CC Switch 装在非默认路径、或用便携版时，把 `db_path` 指过去�
 ## 项目结构
 
 ```
-usage_widget.py        入口：DPI 预处理 + main()
+usage_widget.py        入口：单实例检查 + DPI 预处理 + main()
 ccsw/
   theme.py             设计令牌、字体阶梯、深浅主题色板、布局常量
+  paths.py             路径解析：只读资源目录 / 用户数据目录（兼容冻结）
   config.py            配置读写、默认值与首次生成
   fmt.py               数字格式化 + 动画插值
   datasource.py        SQLite 只读查询与聚合
   draw.py              画布原语（圆角矩形 / 颜色混合 / 线性图标）
-  winapi.py            Windows 平台层（DPI / 缩放画布 / 多屏 / 托盘）
+  winapi.py            Windows 平台层（DPI / 缩放画布 / 多屏 / 托盘 / 单实例）
   ui_menu.py           右键菜单 Mixin
   ui_popup.py          托盘悬浮小窗 Mixin
   ui_sort.py           排序下拉 Mixin
-  update.py            版本检查（GitHub Release atom feed）
+  fx.py                汇率拉取与缓存
+  update.py            版本检查 + 下载安装包 + 调起安装程序
   widget.py            主类 UsageWidget
 config.example.json    配置模板（入库）
 config.json            本地配置（运行时生成，不入库）
+ccswitch-widget.spec   PyInstaller 打包配置
+installer/setup.iss    Inno Setup 安装脚本
 docs/                  README 用截图
-.github/workflows/     release.yml：打 tag 自动打包发布
+.github/workflows/     release.yml：打 tag 自动打包 exe + 安装包并发布
 ```
 
 依赖方向单向，不允许反向引用：
@@ -306,6 +346,8 @@ widget  →  ui_*  →  draw / fmt  →  theme
 ```bash
 python usage_widget.py
 ```
+
+打包成 exe / 安装包的步骤见「本地构建」。
 
 单独调数据层（不启动界面，适合排查「读不到数据」）：
 
@@ -350,7 +392,21 @@ ScaledCanvas / get_monitors / TrayIcon
 
 **挂件不显示 / 闪一下就没了**
 
-先用 `python usage_widget.py` 而不是 `.vbs` 启动，能看到报错。最常见的是 `start_widget.vbs` 里的 Python 路径不对，或 Python 安装时没勾选 Tcl/Tk。
+安装版：先看 `%APPDATA%\ccswitch-widget\crash.log`。`console=False` 让启动期异常无处显示，只能落日志。
+
+源码运行：用 `python usage_widget.py` 而不是 `.vbs` 启动，能看到报错。最常见的是 `start_widget.vbs` 里的 Python 路径不对，或 Python 安装时没勾选 Tcl/Tk。
+
+**装完双击没反应，第二次点才出来**
+
+不会。程序是单实例的，第二次双击只是把已有窗口提到最前。如果第一次真的没起来，查 `crash.log`。
+
+**Windows 提示「已保护你的电脑」**
+
+安装包没做数字签名，SmartScreen 对陌生 exe 的标准提示。点「更多信息 → 仍要运行」即可。介意的话可以自己用自签名证书签一遍。
+
+**安装时杀毒软件报警**
+
+PyInstaller 打的包（自解压型 exe）是误报重灾区。本项目已关掉 UPX 压缩来降低触发率；仍被拦就把 `%LOCALAPPDATA%\Programs\CCSwitchWidget` 加进白名单。
 
 **托盘图标不出现**
 
@@ -362,7 +418,7 @@ ScaledCanvas / get_monitors / TrayIcon
 
 **找不到 `config.json`，是不是装错了**
 
-不是。它本来就不在仓库里，首次启动时由 `config.example.json` 自动生成。想提前改配置就手动复制一份，参见「配置」一节。
+不是。它不在程序目录里，而在 `%APPDATA%\ccswitch-widget\config.json`，首次启动时由 `config.example.json` 自动生成。想提前改配置就手动复制一份，参见「配置」一节。
 
 **¥ 金额和实际账单对不上**
 
@@ -403,9 +459,26 @@ ScaledCanvas / get_monitors / TrayIcon
 - 页脚右侧的操作提示换成青色的 `新版本 v0.2.0  ·  点此更新`，**这段文字可点击**
 - 右键菜单里「版本」项变成 `新版本 v0.2.0`，右侧提示 `↑`
 
-点任意一处都会在浏览器打开 Release 页面，由你决定是否下载。
+点任意一处即进入自动更新：
 
-**为什么不自动更新**：程序正在运行，Windows 上替换自身文件不可靠（文件占用、杀毒锁定、替换到一半崩了会剩个坏包）。只提示、手动替换，比装作能自动更新稳。
+1. 页脚变成 `正在下载 42%`，下方一条细进度条
+2. 下载完成后自动调起安装程序（走正常安装界面，可取消）
+3. 安装程序会先关掉正在运行的挂件，覆盖文件，装完可勾选立即启动
+4. 配置在 `%APPDATA%`，升级后窗口位置、汇率设置、主题全部照旧
+
+下载失败（断网、该版本没传安装包）时页脚显示 `更新失败 · 点此手动下载`，点一下改用浏览器打开 Release 页面。
+
+### 为什么能把「下载安装包」做得靠谱
+
+几个容易踩的坑，都在代码里挡住了：
+
+| 坑 | 处理 |
+|---|---|
+| 资产名带版本号 | CI 里额外 `cp` 一份固定名 `CCSwitchWidget-setup.exe`，`releases/latest/download/` 才能永久有效 |
+| 断网留下半个 exe | 先写 `.part`，完整下完校验 `MZ` 头再改名 |
+| 版本没传安装包，GitHub 返回 404 页面 | 同样靠 `MZ` 头校验拦下，不会拿 HTML 当 exe 执行 |
+| 下载卡住主线程，界面假死 | 下载跑在后台线程，UI 只通过 `after()` 收进度 |
+| 安装程序覆盖不了正在运行的 exe | 调起后立即退出自身；Inno 那边也有 `taskkill` + `CloseApplications=yes` |
 
 ### 怎么实现的（零配额）
 
@@ -428,23 +501,62 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-推 tag 后 `.github/workflows/release.yml` 会自动：校验版本号与 tag 一致 → 用 `ast` 检查 3.9–3.13 语法兼容 → 跑冒烟测试 → 打包 `ccswitch-widget-source.zip` → 发布 Release（自动生成变更说明）。
+推 tag 后 `.github/workflows/release.yml` 会自动跑：
 
-包内只有源码与文档，**不含** `config.json`、`__pycache__`、`*.bmp`。
+```
+校验版本号与 tag 一致
+  → ast 检查 3.9–3.13 语法兼容
+  → 冒烟测试
+  → PyInstaller 打包 dist/CCSwitchWidget.exe
+  → Inno Setup 编译安装包
+  → 重命名为固定的 CCSwitchWidget-setup.exe
+  → 发布 Release（自动生成变更说明）
+```
 
-### 关于 exe
+Release 里只有一个附件 `CCSwitchWidget-setup.exe`。
 
-没做 PyInstaller 打包，这是有意的：项目零第三方依赖、源码仅 318K，打包成 exe 反而要 12–20MB、启动慢 1–2 秒、还容易被杀毒误报。源码包下载只要几秒，解压即用。
+### 本地构建
 
-> 若将来真做 exe，`config.py` 和 `winapi.py` 里用 `Path(__file__).parent.parent` 定位资源的方式会失效——`__file__` 指向临时解压目录，配置会写到错误位置。届时需改用 `sys.frozen` 判断。
+```bash
+# 1. 打包 exe（需要 Python 3.9+ 与 pyinstaller）
+python -m pip install --upgrade pyinstaller
+python -m PyInstaller --noconfirm --clean ccswitch-widget.spec
+
+# 2. 编译安装包（需要 Inno Setup 6）
+#    默认装在 %LOCALAPPDATA%\Programs\Inno Setup 6\
+winget install -e --id JRSoftware.InnoSetup
+
+ISCC="%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
+ver=$(python -c "import ccsw; print(ccsw.__version__)")
+"$ISCC" "//DAppVersion=$ver" installer/setup.iss
+
+# 3. 产物
+# dist/CCSwitchWidget.exe            12MB，单文件，无需 Python
+# dist/CCSwitchWidget-0.1.0-setup.exe
+```
+
+安装包配置在 `installer/setup.iss`。几个关键选择：
+
+- `PrivilegesRequired=lowest`：装到 `%LOCALAPPDATA%`，不弹 UAC
+- 固定 `AppId` GUID：升级安装识别成同一个软件，不会装成两份
+- `CloseApplications=yes` + `PrepareToInstall` 里 `taskkill`：升级时自动关掉运行中的挂件
+- `UninstallDelete` 只清安装目录，不碰 `%APPDATA%` 里的用户配置
+
+### 关于 exe 体积
+
+exe 约 12MB，里面是整个 Python 解释器和标准库。这是「用户不装 Python」必须付的成本。
+
+想再瘦身可以试 UPX，但**不建议**：压缩后极易触发杀毒误报，省下的几 MB 不值得换来「下载完就被 Windows Defender 删掉」。
+
+`console=False` 有个副作用：启动期异常不会显示给用户，只表现为「双击没反应」。所以 `usage_widget.py` 里包了 `_log_crash()`，把 traceback 写到 `%APPDATA%\ccswitch-widget\crash.log`。装完双击没反应时先看这个文件。
 
 ---
 
 ## 已知限制
 
-- `start_widget.vbs` 依赖 `pythonw.exe` 在 `PATH` 中；Python 是绿色版或未勾选「Add to PATH」时需手动指定完整路径
-- 由 agent 会话启动的 GUI 进程会随会话结束被回收，正式使用请自行双击启动脚本
+- ~~由 agent 会话启动的 GUI 进程会随会话结束被回收~~（安装版从开始菜单/快捷方式启动，无此问题）
 - 实时数据依赖 CC Switch 写入 `proxy_request_logs` 的时延，刷新间隔最小 3 秒，不追求秒级同步
+- 安装包未做数字签名，首次运行 SmartScreen 会提示「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」即可
 
 ---
 

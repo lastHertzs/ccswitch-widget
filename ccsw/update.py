@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""版本检查：读 GitHub Release 的 atom feed，判断有没有新版本。
+"""版本检查与自动更新：读 GitHub Release 的 atom feed，判断有没有新版本；
+发现新版时下载安装包并调起它，用户装完就是新版本。
 
 为什么不用 api.github.com：匿名调用限 60 次/小时，按 IP 计。用户一多就 403，
 而且报错信息对普通用户毫无意义。atom feed 是 GitHub 官方的 Release 通知流，
@@ -9,19 +10,25 @@
 同样只依赖标准库，和 fx.py 保持一套"宁可不更新，也不能拖垮界面"的写法。
 """
 
+import os
 import re
+import subprocess
 import threading
 import urllib.request
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 from . import __version__
 
 REPO = "lastHertzs/ccswitch-widget"
 FEED_URL = f"https://github.com/{REPO}/releases.atom"
 RELEASES_URL = f"https://github.com/{REPO}/releases"
-# 资产名固定，这个链接永远指向最新版
-LATEST_ZIP = f"https://github.com/{REPO}/releases/latest/download/ccswitch-widget-source.zip"
+# 资产名固定（不带版本号），这个链接永远指向最新版的安装包。
+# 一旦资产名里塞了版本号，latest/download/ 这条路就断了——CI 里必须固定名字。
+LATEST_SETUP = f"https://github.com/{REPO}/releases/latest/download/CCSwitchWidget-setup.exe"
 TIMEOUT = 6.0
+# 下载安装包单独给更长超时：15MB 在慢网下 6 秒根本下不完
+DOWNLOAD_TIMEOUT = 90.0
 
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _TAG_RE = re.compile(r"/releases/tag/([^/?#]+)")
@@ -145,3 +152,67 @@ class UpdateChecker:
         if not checked or not latest:
             return False
         return is_newer(__version__, latest)
+
+
+# ===== 下载并调起安装包 =====
+# 文件名带版本号，新旧安装包不会互相覆盖，也方便用户认出下载的是哪版
+_SETUP_NAME = "CCSwitchWidget-{ver}-setup.exe"
+
+
+def download_setup(version, dest_dir, progress=None):
+    """把指定版本的安装包下到 dest_dir。成功返回本地路径，失败抛异常。
+
+    先写 .part 临时文件，完整下完再改名。中途断网/取消不会留下半个 exe
+    被误当成"已下载好"，下次启动直接拿去执行。
+    """
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target = dest_dir / _SETUP_NAME.format(ver=version or "latest")
+    part = target.with_suffix(".part")
+
+    req = urllib.request.Request(
+        LATEST_SETUP,
+        headers={"User-Agent": f"ccswitch-widget/{__version__}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as resp:
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            with open(part, "wb") as f:
+                while True:
+                    chunk = resp.read(64 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    done += len(chunk)
+                    if progress:
+                        progress(done, total)
+        # GitHub 的 latest/download 在资产缺失时会重定向到 404 页面，
+        # 那样下来的"exe"其实是 HTML。校验 MZ 头能挡住这种静默失败。
+        with open(part, "rb") as f:
+            head = f.read(2)
+        if head != b"MZ":
+            raise ValueError("下载到的不是可执行文件（可能该版本没有上传安装包）")
+        os.replace(part, target)
+        return str(target)
+    except Exception:
+        try:
+            part.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def launch_setup(setup_path):
+    """静默调起安装程序，然后调用方应当立刻退出自己。
+
+    这里不用 /VERYSILENT：安装过程要给用户看得见的进度，中途还能取消。
+    用 /CLOSEAPPLICATIONS 让 Inno 自己处理"程序正在跑"，再配合
+    /NORESTART 避免它擅自重启系统。
+    """
+    subprocess.Popen(
+        [str(setup_path), "/CLOSEAPPLICATIONS", "/NORESTART"],
+        close_fds=True,
+        # 脱离父进程：本程序马上要退出，安装器不能跟着被回收
+        creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
+    )

@@ -7,6 +7,7 @@
 
 import ctypes
 import math
+import threading
 import time
 import webbrowser
 from ctypes import wintypes
@@ -29,7 +30,8 @@ from .theme import (DESIGN, DESIGN_W, FONT, FONT_FAMILY, MENU_W, NUM_FAMILY,
 from .ui_menu import MenuMixin
 from .ui_popup import PopupMixin
 from .ui_sort import SortMixin
-from .update import RELEASES_URL, UpdateChecker
+from .update import (RELEASES_URL, UpdateChecker, download_setup,
+                     launch_setup)
 from .winapi import (WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
                      ScaledCanvas, TrayIcon, compute_scale, get_monitors)
 
@@ -49,6 +51,10 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         # 版本检查：只在启动后查一次，结果留在内存里给菜单和页脚用
         self.upd = UpdateChecker()
         self._upd_poll = 0
+        # 更新下载状态：UI 线程读，下载线程写，只读几个标量不需要锁
+        self.upd_downloading = False
+        self.upd_progress = 0.0
+        self.upd_error = None
         self.data = None
         self.error = None
         self.last_update = None
@@ -247,11 +253,69 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
                 self.draw_menu()
 
     def open_releases(self):
-        """打开 Release 页面——只提示不自动替换：程序正在跑，替换自身文件不可靠。"""
+        """打开 Release 页面。更新链路失败时的兜底——用户还能手动下载。"""
         try:
             webbrowser.open(RELEASES_URL)
         except Exception:
             pass
+
+    # ---------- 自动更新 ----------
+    def start_update(self):
+        """下载最新安装包并调起它。
+
+        整个链路在后台线程里跑，UI 只通过 after() 收进度——下载 15MB
+        在慢网下要几十秒，卡住主线程会让挂件假死，看起来像崩了。
+        """
+        if self.upd_downloading:
+            return
+        latest, _err, _checked = self.upd.state()
+        if not latest:
+            self.open_releases()
+            return
+
+        self.upd_downloading = True
+        self.upd_error = None
+        self.upd_progress = 0.0
+        self.draw()
+
+        def report(done, total):
+            # 只有能拿到总长才有百分比；拿不到就画个"下载中"的动效位置
+            self.upd_progress = (done / total) if total else 0.0
+            try:
+                self.root.after(0, self.draw)
+            except Exception:
+                pass
+
+        def work():
+            try:
+                from .paths import ensure_data_dir
+                path = download_setup(latest, ensure_data_dir() / "updates", report)
+            except Exception as exc:
+                self.upd_error = str(exc) or "下载失败"
+                self.upd_downloading = False
+                try:
+                    self.root.after(0, self.draw)
+                except Exception:
+                    pass
+                return
+            # 下载成功：调起安装程序，然后立刻退出自己
+            # 安装器要覆盖 exe，本进程不退出文件就被占用
+            try:
+                launch_setup(path)
+            except Exception as exc:
+                self.upd_error = f"无法启动安装程序：{exc}"
+                self.upd_downloading = False
+                try:
+                    self.root.after(0, self.draw)
+                except Exception:
+                    pass
+                return
+            try:
+                self.root.after(0, self.quit_app)
+            except Exception:
+                pass
+
+        threading.Thread(target=work, name="update-download", daemon=True).start()
 
     def _init_tray(self):
         """托盘不可用不应拖垮主界面，但要留下痕迹——静默吞异常曾让 NameError 隐身。"""
@@ -358,10 +422,16 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         if close[0] <= dx <= close[2] and close[1] <= dy <= close[3]:
             self.minimize_to_tray()
             return
-        # 页脚「新版本 …」命中：打开 Release 页，不启动拖拽
+        # 页脚「新版本 …」命中：进入下载流程，不启动拖拽
         hit = self.footer_rect()
         if hit and hit[0] <= dx <= hit[2] and hit[1] <= dy <= hit[3]:
-            self.open_releases()
+            # 失败态点一下退回手动下载，避免用户反复撞同一个错误
+            if self.upd_error:
+                self.upd_error = None
+                self.open_releases()
+                self.draw()
+            else:
+                self.start_update()
             return
         self._drag_x = event.x_root - self.pos_x
         self._drag_y = event.y_root - self.pos_y
@@ -819,7 +889,32 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
 
         # 右段：常态是操作提示，发现新版则换成带版本号的更新入口
         latest, _err, _checked = self.upd.state()
-        if self.upd.newer() and latest:
+        if self.upd_downloading:
+            # 下载中：进度条 + 百分比。这条状态优先于"有新版本"，
+            # 否则用户点完还在原地看原文案，会以为没反应
+            pct = max(0, min(100, int(self.upd_progress * 100)))
+            label = f"正在下载 {pct}%"
+            w_label = self.measure(label, FONT["xxs"], family=FONT_FAMILY)
+            x = W - DESIGN["pad"] - w_label
+            self.text(x, y, label, FONT["xxs"], t["cache"], anchor="w")
+            # 在文案下方画一条 2px 细进度条，避免只靠数字跳动
+            bar_w = w_label
+            self.canvas.create_rectangle(
+                x, y + 8, x + bar_w, y + 10, fill=t["divider"], outline="")
+            if pct:
+                self.canvas.create_rectangle(
+                    x, y + 8, x + bar_w * pct / 100.0, y + 10,
+                    fill=t["cache"], outline="")
+            self._footer_hit = None
+        elif self.upd_error:
+            # 失败：给一句能看懂的话，点一下回退到 Release 页手动下载
+            msg = "更新失败 · 点此手动下载"
+            self.text(W - DESIGN["pad"], y, msg, FONT["xxs"], t["error"],
+                      anchor="e")
+            w_msg = self.measure(msg, FONT["xxs"], family=FONT_FAMILY)
+            self._footer_hit = (W - DESIGN["pad"] - w_msg - 4, y - 11,
+                                W - DESIGN["pad"] + 4, y + 11)
+        elif self.upd.newer() and latest:
             pre, post = "新版本 ", "  ·  点此更新"
             w_pre = self.measure(pre, FONT["xxs"], family=FONT_FAMILY)
             w_ver = self.measure(latest, FONT["xxs"])

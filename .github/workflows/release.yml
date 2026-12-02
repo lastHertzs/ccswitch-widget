@@ -75,41 +75,62 @@ jobs:
           assert update.is_newer("abc", "v0.2.0") is False
           assert update.parse_feed("<feed xmlns='http://www.w3.org/2005/Atom'/>") is None
           assert fx.is_manual(7.0) and not fx.is_manual(0) and not fx.is_manual("7")
+          # 更新链路的关键常量：资产名一旦带版本号，latest/download 就永久失效
+          assert update.LATEST_SETUP.endswith("/CCSwitchWidget-setup.exe"), update.LATEST_SETUP
           print("smoke OK", ccsw.__version__)
           PY
           python .smoke.py
           rm -f .smoke.py
 
-      # 资产名必须固定：程序的「永远最新」链接依赖它
-      #   releases/latest/download/ccswitch-widget-source.zip
-      - name: 打包源码
+      - name: 安装打包依赖
+        shell: bash
+        run: python -m pip install --upgrade pip pyinstaller
+
+      # PyInstaller 把整个解释器和标准库塞进一个 exe，用户机器无需 Python。
+      # 产物：dist/CCSwitchWidget.exe
+      - name: 打包 exe
         shell: bash
         run: |
-          mkdir -p stage/ccswitch-widget
-          cp -r ccsw usage_widget.py start_widget.vbs tray.ico \
-                config.example.json README.md LICENSE stage/ccswitch-widget/
-          find stage -name "__pycache__" -type d -prune -exec rm -rf {} +
-          find stage -name "*.pyc" -delete
-          # 关键文件缺一个就在这一步炸掉，不留半成品包
-          for f in usage_widget.py ccsw/widget.py ccsw/update.py ccsw/fx.py \
-                   start_widget.vbs tray.ico config.example.json; do
-            test -f "stage/ccswitch-widget/$f" || { echo "::error::缺少 $f"; exit 1; }
-          done
-          # config.json 是本机运行时配置，绝不入包
-          test ! -f stage/ccswitch-widget/config.json
-          cd stage && 7z a -tzip ../ccswitch-widget-source.zip ccswitch-widget >/dev/null
-          cd .. && ls -lh ccswitch-widget-source.zip
-          echo "--- 包内清单 ---" && 7z l ccswitch-widget-source.zip | tail -20
+          python -m PyInstaller --noconfirm --clean ccswitch-widget.spec
+          ls -lh dist/CCSwitchWidget.exe
+          # 体积异常说明依赖漏了或打进去了不该有的东西，早点炸掉
+          size=$(stat -c%s dist/CCSwitchWidget.exe)
+          echo "size=$size"
+          if [ "$size" -lt 5000000 ]; then
+            echo "::error::exe 只有 $size 字节，疑似打包不完整"
+            exit 1
+          fi
+
+      # Inno Setup 随 windows-latest 预装，直接调用即可。
+      # 版本号从 ccsw/__init__.py 取，避免和 tag 校验之间出现偏差。
+      - name: 编译安装包
+        shell: bash
+        run: |
+          ver=$(python -c "import ccsw; print(ccsw.__version__)")
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          if [ ! -f "$iscc" ]; then
+            iscc="/c/Program Files/Inno Setup 6/ISCC.exe"
+          fi
+          echo "ISCC=$iscc  version=$ver"
+          "$iscc" "//DAppVersion=$ver" installer/setup.iss
+          ls -lh dist/*.exe
+          # 资产名必须固定为 CCSwitchWidget-setup.exe：
+          # 程序的 releases/latest/download/CCSwitchWidget-setup.exe 依赖它。
+          cp "dist/CCSwitchWidget-${ver}-setup.exe" dist/CCSwitchWidget-setup.exe
+          ls -lh dist/CCSwitchWidget-setup.exe
 
       - name: 发布 Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ccswitch-widget-source.zip
+          files: |
+            dist/CCSwitchWidget-setup.exe
           generate_release_notes: true
           fail_on_unmatched_files: true
           body: |
-            源码包，解压后双击 `start_widget.vbs` 即可运行（需 Python 3.9+）。
+            双击 `CCSwitchWidget-setup.exe` 安装，无需预装 Python。
 
-            首次启动会自动生成 `config.json`，不覆盖你已有的配置。
+            装到 `%LOCALAPPDATA%\Programs\CCSwitchWidget`，不弹 UAC。
+            配置与窗口位置存在 `%APPDATA%\ccswitch-widget`，升级、卸载都不会丢。
 
-            程序内如需检查更新，右键菜单 →「版本」。
+            装好后程序会自己检查新版本：发现新版时页脚出现「新版本 vX.Y.Z · 点此更新」，
+            点一下即下载并启动安装程序。

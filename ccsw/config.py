@@ -2,16 +2,22 @@
 # -*- coding: utf-8 -*-
 """配置读写：config.json 持久化，含默认值与容错。
 
-config.json 是**本地运行时文件**，含窗口坐标等机器相关状态，不进版本控制；
-仓库里只保留 config.example.json 作为模板，首次启动时自动复制一份。
+config.json 是**本地运行时文件**，含窗口坐标等机器相关状态，不进版本控制。
+它存在用户数据目录（%APPDATA%\\ccswitch-widget），不在程序目录——装到
+Program Files 时后者不可写，且升级安装会覆盖整个安装目录。
+
+仓库里只保留 config.example.json 作为模板，首次启动时复制一份。
 """
 
 import json
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-CONFIG_PATH = BASE_DIR / "config.json"
-EXAMPLE_PATH = BASE_DIR / "config.example.json"
+from .paths import ensure_data_dir, resource_dir
+
+# 只读资源：模板随程序走（冻结后在 sys._MEIPASS）
+EXAMPLE_PATH = resource_dir() / "config.example.json"
+# 用户数据：始终在 %APPDATA%，与安装位置无关
+CONFIG_PATH = ensure_data_dir() / "config.json"
 
 # 数据库默认位置：不写死绝对路径，换机器也能用
 DEFAULT_DB = Path.home() / ".cc-switch" / "cc-switch.db"

@@ -155,6 +155,10 @@ class MenuMixin:
         elif key == "show":
             self.show_from_tray()
         elif key == "version":
-            self.open_releases()
+            # 有新版就直接走下载安装，没有则打开 Release 页看更新记录
+            if self.upd.newer():
+                self.start_update()
+            else:
+                self.open_releases()
         elif key == "quit":
             self.quit_app()

@@ -10,3 +10,10 @@ config.json
 
 __pycache__/
 *.py[cod]
+
+# PyInstaller 构建产物（spec 文件本身要进仓库，它是打包配置）
+build/
+dist/
+
+# 安装包中间产物
+installer/Output/
