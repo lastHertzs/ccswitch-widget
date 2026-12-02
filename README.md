@@ -1,0 +1,287 @@
+# CC Switch 用量挂件
+
+一个常驻桌面的用量看板，实时显示 **CC Switch** 当日消耗：总成本、Token 消耗、缓存命中率与模型明细。
+
+零第三方依赖 —— 只用 Python 标准库 `tkinter` + `ctypes`，不需要 `pip install` 任何东西。
+
+![挂件主面板](docs/screenshot.png)
+
+---
+
+## 特性
+
+- **当日总览**：总成本（USD + ¥ 估算）、请求次数、缓存命中率圆环
+- **Token 三线**：输入 / 输出 / 缓存，带占比条形图
+- **模型明细**：按模型 + 来源聚合，展示成本、Token 构成、命中率
+- **可切换排序**：模型明细默认按金额排序，可一键切为按 Token 用量
+- **数值补间动画**：刷新时数字、条形、圆环平滑滚动，不跳变
+- **托盘常驻**：点 × 收进托盘；悬停托盘图标弹出概览小窗；托盘右键有菜单
+- **无边框圆角 + 置顶**：头部图钉可切换置顶，整窗可自由拖拽（支持多屏）
+- **响应式缩放**：基于 design px + 缩放层，1920×1080 / 2560×1440 / 任意 DPI 下物理尺寸一致
+
+<p>
+  <img src="docs/tray-popup.png" width="220" alt="托盘悬浮小窗">
+  &nbsp;&nbsp;
+  <img src="docs/sort.png" width="113" alt="排序下拉">
+</p>
+
+左：悬停托盘图标弹出的概览小窗；右：模型明细的排序下拉。
+
+---
+
+## 环境要求
+
+| 项目 | 要求 |
+|---|---|
+| 操作系统 | **Windows**（当前仅支持，见「跨平台」一节） |
+| Python | 3.9+（开发与验证环境为 3.14.4；代码未使用 3.9 之后的新语法） |
+| 依赖 | 无。Tk 需随 Python 安装（Windows 官方安装包默认包含） |
+| 数据源 | 本机已运行 **CC Switch**，存在 `~/.cc-switch/cc-switch.db` |
+
+---
+
+## 快速开始
+
+```bash
+git clone <你的仓库地址> ccswitch-widget
+cd ccswitch-widget
+```
+
+双击 `start_widget.vbs` 启动（无控制台窗口）。
+
+或直接用 Python 启动以查看日志：
+
+```bash
+python usage_widget.py
+```
+
+> `start_widget.vbs` 里写死了 `pythonw.exe` 与脚本本身的绝对路径，换机器/换目录后需要改成你自己的路径。
+> 若 `pythonw.exe` 已在 `PATH` 中，也可以直接把脚本内容换成 `ws.Run "pythonw usage_widget.py", 0, False`。
+
+退出方式：**右键任意位置的挂件 → 隐藏到托盘**，再**右键托盘图标 → 退出程序**。
+
+---
+
+## 交互说明
+
+### 挂件窗口
+
+| 操作 | 效果 |
+|---|---|
+| 拖动卡片 | 移动窗口，支持跨屏，位置自动记忆 |
+| 点击头部图钉 | 切换置顶 / 取消置顶（置顶时图钉为金色） |
+| 点击头部 × | 收进系统托盘 |
+| 点击「排序」胶囊 | 展开排序下拉（金额 / Token 用量） |
+| 右键卡片 | 打开右键菜单 |
+
+### 右键菜单快捷键
+
+菜单打开时可用键盘操作：
+
+| 键 | 动作 |
+|---|---|
+| `R` | 立即刷新 |
+| `X` | 隐藏到托盘 |
+| `S` | 显示挂件（仅托盘菜单） |
+| `Q` | 退出程序（仅托盘菜单） |
+| `Esc` | 关闭菜单 |
+
+### 排序下拉快捷键
+
+下拉展开后：
+
+| 键 | 动作 |
+|---|---|
+| `1` / `C` | 按金额排序 |
+| `2` / `T` | 按 Token 用量排序 |
+| `Esc` | 关闭下拉 |
+
+排序选择会写回 `config.json` 的 `sort_by`，重启后保持。
+
+### 托盘图标
+
+| 操作 | 效果 |
+|---|---|
+| 悬停 | 弹出概览小窗（标题 / 总成本 / 命中率 / Token），移开即收起 |
+| 左键单击或双击 | 显示挂件窗口 |
+| 右键 | 托盘菜单（显示 / 刷新 / 退出） |
+
+---
+
+## 配置
+
+配置文件为项目根目录的 `config.json`。所有键都有默认值，**缺失或损坏时会自动回退到默认值**，可以只写你想改的项。
+
+| 键 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `db_path` | string | `~/.cc-switch/cc-switch.db` | CC Switch 数据库路径 |
+| `refresh_seconds` | int | `5` | 自动刷新间隔，最小 3 秒 |
+| `animate_ms` | int | `750` | 数值补间时长，钳制 300–1500 ms |
+| `ui_scale` | `"auto"` \| float | `"auto"` | `auto` 按系统 DPI 补偿；也可手动指定 0.6–2.0 |
+| `opacity` | float | `0.95` | 窗口整体不透明度 0–1 |
+| `always_on_top` | bool | `true` | 启动时是否置顶 |
+| `usd_to_cny` | float | `7.2` | 美元换人民币汇率（仅用于 ¥ 估算展示） |
+| `max_models` | int | `3` | 模型明细最多显示几行，最小 1 |
+| `sort_by` | `"cost"` \| `"tokens"` | `"cost"` | 模型明细的第一排序权重 |
+| `theme` | `"dark"` \| `"light"` | `"dark"` | 主题（修改后需重启生效） |
+| `monitor` | int | `0` | 首次启动的屏幕索引（0 = 主屏），决定默认落点；拖动后自动更新 |
+| `x` / `y` | int \| null | `null` | 窗口坐标；`null` 时按 `monitor` 定位到该屏右上角 |
+
+> `x` / `y` / `monitor` 会在拖动后自动写回，属于运行时状态。
+> `theme` 目前没有界面切换入口，需手改配置并重启挂件。
+> `config.json` 里若存在代码中未定义的键（如 `flash_ms`），加载时会被保留但不生效。
+
+---
+
+## 数据来源与口径
+
+数据来自 CC Switch 的 SQLite 库，**以只读 URI 打开**（`?mode=ro`），不会影响 CC Switch 自身写入。
+
+- 主数据源：`proxy_request_logs`，按本地自然日 `created_at` 过滤
+- 兜底数据源：当日无请求记录时，退回 `usage_daily_rollups`（按日期）
+
+### Token 语义
+
+`input_token_semantics` 字段决定如何统计输入：
+
+| 取值 | 含义 | 未缓存输入 |
+|---|---|---|
+| `1` | Codex 系，`input_tokens` **已包含** `cache_read` | `input - cache_read` |
+| 其他 | DSH / WorkBuddy 系，`input_tokens` 即未缓存部分 | `input` |
+
+- 缓存命中率 = `cache_read / (未缓存输入 + cache_read)`
+- 单行 Token 总量 = 未缓存输入 + `cache_read` + `cache_creation` + 输出
+- 模型按 `(model, data_source)` 聚合，成本为 `total_cost_usd` 求和
+- 来源标签映射：`codex_session` → Codex、`dsh_session` → DSH、`workbuddy_session` → WorkBuddy，其余取 `data_source` 去掉 `_session` 后首字母大写
+
+> 汇总表 `usage_daily_rollups` 中的数据可能滞后，因此仅作为兜底，不作为主数据源。
+
+---
+
+## 项目结构
+
+```
+usage_widget.py        入口：DPI 预处理 + main()
+ccsw/
+  theme.py             设计令牌、字体阶梯、深浅主题色板、布局常量
+  config.py            配置读写与默认值
+  fmt.py               数字格式化 + 动画插值
+  datasource.py        SQLite 只读查询与聚合
+  draw.py              画布原语（圆角矩形 / 颜色混合 / 线性图标）
+  winapi.py            Windows 平台层（DPI / 缩放画布 / 多屏 / 托盘）
+  ui_menu.py           右键菜单 Mixin
+  ui_popup.py          托盘悬浮小窗 Mixin
+  ui_sort.py           排序下拉 Mixin
+  widget.py            主类 UsageWidget
+docs/                  README 用截图
+```
+
+依赖方向单向，不允许反向引用：
+
+```
+widget  →  ui_*  →  draw / fmt  →  theme
+             ↘  winapi（唯一平台耦合层）
+             ↘  datasource / config（纯标准库）
+```
+
+四个浮层（菜单 / 小窗 / 排序）都是 Mixin，通过 `UsageWidget(MenuMixin, PopupMixin, SortMixin)` 组合，共享主类的 `cfg` / `theme` / `scale` 状态，彼此不互相引用。
+
+---
+
+## 设计要点
+
+**用 design px 写界面，而不是设备像素。** 所有绘制坐标基于 `DESIGN` 基准稿（宽 380），由 `ScaledCanvas` 代理统一乘缩放系数映射到设备像素，只有窗口 `geometry` 直接用设备像素。这样换分辨率或改 DPI 都不需要动任何绘制代码。
+
+**双字体系统。** 中文用 `Segoe UI Variable Text`，数字用 `Bahnschrift`（DIN 风格等宽，读数更整齐）。因为 Bahnschrift 字面偏小，专设 `num_*` 字阶做视觉补偿；且它不含中文字形，中英混排会触发字体回落，所以数字专用方法只接受纯数字串，混排必须拆成多段分别绘制。
+
+**零依赖画圆角。** Tk Canvas 没有原生圆角矩形，用「两矩形 + 四段圆弧 + 四条直边」拼出，避开了引入 PIL。
+
+**托盘用 ctypes 自实现。** 通过 `Shell_NotifyIconW` + 子类化 `WndProc` 收发托盘消息，`Shell_NotifyIconGetRect` 取图标屏幕矩形用于定位悬浮小窗。托盘图标不是外部资源文件，而是启动时用 `struct` 现场拼出的 32×32 ICO（`tray.ico` 是产物，删掉会自动重建）。因为托盘图标没有可靠的 hover 进出消息，用了 140 ms 轮询判断光标位置。
+
+**动画用代次令牌防串帧。** 每次刷新 `anim_gen += 1`，补间回调发现代次变化即放弃，避免快速刷新时多个动画同时改同一批数字。
+
+---
+
+## 开发
+
+没有构建步骤，改完直接跑：
+
+```bash
+python usage_widget.py
+```
+
+单独调数据层（不启动界面，适合排查「读不到数据」）：
+
+```python
+from ccsw.config import load_config
+from ccsw.datasource import fetch_usage
+print(fetch_usage(load_config()["db_path"]))
+```
+
+清空 `__pycache__` 后重跑可排除旧的字节码缓存。
+
+---
+
+## 跨平台
+
+**当前不支持 macOS / Linux。** 平台专有代码已全部收敛在 `ccsw/winapi.py`（321 行，占全项目约 17%），迁移时只需替换该模块的六个导出：
+
+```
+enable_dpi_awareness / get_primary_dpi / compute_scale
+ScaledCanvas / get_monitors / TrayIcon
+```
+
+主要障碍：
+
+| 功能 | Windows 实现 | macOS / Linux 替代 |
+|---|---|---|
+| 系统托盘 | `Shell_NotifyIconW` | macOS: `rumps` / PyQt `QSystemTrayIcon`；Linux 依赖桌面环境（GNOME 需 AppIndicator 扩展） |
+| 圆角透明 | `-transparentcolor` | 不支持该属性，只能用 `-alpha` 整窗透明，圆角效果受限 |
+| DPI | `SetProcessDpiAwareness` | macOS Tk 走 Retina，需另做缩放探测 |
+| 多屏 | `EnumDisplayMonitors` | Tk 自带 `winfo_screenwidth` 与虚拟根窗口 |
+| 字体 | Segoe UI Variable / Bahnschrift | 均不存在，需换系统字体，排版基线要重校 |
+
+如果只是想在别的平台查看数据，成本更低的方案是把 `ccsw/datasource.py` 抽出来做一个本地 HTTP 只读页面，那部分完全不依赖平台。
+
+---
+
+## 常见问题
+
+**挂件不显示 / 闪一下就没了**
+
+先用 `python usage_widget.py` 而不是 `.vbs` 启动，能看到报错。最常见的是 `start_widget.vbs` 里的 Python 路径不对，或 Python 安装时没勾选 Tcl/Tk。
+
+**托盘图标不出现**
+
+托盘初始化失败不会拖垮主界面（只是没有托盘功能）。控制台会打印 traceback，按提示排查即可；注意挂件被「隐藏到托盘」后如果托盘也没起来，就只能从任务管理器结束进程了。
+
+**显示「读取用量失败」**
+
+面板上会直接显示异常信息。依次确认：`db_path` 指向的文件存在、CC Switch 至少运行过一次、当天有请求记录（没有记录时会退回 `usage_daily_rollups`，若那里也没有数据则显示 0）。
+
+**¥ 金额和实际账单对不上**
+
+¥ 是本地估算，汇率来自 `usd_to_cny`（默认 7.2），与 CC Switch 或服务商的结算汇率无关。以 USD 数值为准。
+
+**改了 `theme` 没反应**
+
+主题只在启动时读取一次，需要退出进程后重新启动。
+
+**数字字体看起来偏小**
+
+这是 Bahnschrift 的字面特性，已通过 `num_*` 字阶补偿；如需进一步调整可改 `ccsw/theme.py` 的 `FONT`。
+
+---
+
+## 已知限制
+
+- `start_widget.vbs` 中的 Python 路径需按本机环境修改
+- 窗口坐标与数据库绝对路径存在 `config.json` 中，若仓库公开建议改为本地生成（`.gitignore` 掉 `config.json`，另提供 `config.example.json`）
+- 由 agent 会话启动的 GUI 进程会随会话结束被回收，正式使用请自行双击启动脚本
+- 实时数据依赖 CC Switch 写入 `proxy_request_logs` 的时延，刷新间隔最小 3 秒，不追求秒级同步
+
+---
+
+## 许可证
+
+未指定。如需开源请补充 LICENSE 文件。
