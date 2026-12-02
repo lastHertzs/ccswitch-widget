@@ -23,7 +23,10 @@ DEFAULT_CONFIG = {
     "ui_scale": "auto",   # "auto" 按系统 DPI 补偿，或 0.6~2.0 手动指定
     "opacity": 0.95,
     "always_on_top": True,
-    "usd_to_cny": 7.2,
+    # 汇率：null = 启动时联网拉一次；填数字 = 手动指定并覆盖自动值
+    "usd_to_cny": None,
+    "fx_source": "auto",        # auto = 联网，off = 完全离线
+    "usd_to_cny_fallback": 7.2,  # 拉取失败时的兜底值，仅在无法联网时生效
     "max_models": 3,
     "sort_by": "cost",    # cost = 按金额，tokens = 按 Token 用量
     "theme": "dark",
