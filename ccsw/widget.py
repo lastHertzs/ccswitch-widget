@@ -1,0 +1,710 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""挂件主类：窗口装配、交互（拖拽/图钉/托盘）、数值动画、主面板绘制。
+
+面板/菜单/小窗/排序四个浮层分别由 ccsw 下的 Mixin 提供，这里只做组合。
+"""
+
+import ctypes
+import math
+import time
+from ctypes import wintypes
+from datetime import date, datetime
+
+import tkinter as tk
+from tkinter import font as tkfont
+
+from .config import load_config, save_config
+from .datasource import fetch_usage
+from .draw import menu_icon, mix_color, rounded_rect
+from .fmt import (blend_snapshot, ease_out_cubic, fmt_money, fmt_tokens, lerp,
+                  snapshot_values)
+from .theme import (DARK, DESIGN, DESIGN_W, FONT, FONT_FAMILY, LIGHT, MENU_W,
+                    MONO_FAMILY, NUM_FAMILY, NUM_FAMILY_LIGHT, NUM_SEMI,
+                    POPUP_H, POPUP_W, SECTION_TITLE_Y, SORT_H, SORT_OPTION_H,
+                    SORT_OPTIONS, SORT_PREFIX, TRANSPARENT, UI_SEMI, pick_theme)
+from .ui_menu import MenuMixin
+from .ui_popup import PopupMixin
+from .ui_sort import SortMixin
+from .winapi import (WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+                     ScaledCanvas, TrayIcon, compute_scale, get_monitors)
+
+
+class UsageWidget(MenuMixin, PopupMixin, SortMixin):
+    """桌面挂件主窗口。浮层能力由 Mixin 提供，共享本类的 cfg/theme/scale 等状态。"""
+
+    def __init__(self):
+        self.cfg = load_config()
+        self.theme = DARK if str(self.cfg.get("theme", "dark")).lower() != "light" else LIGHT
+        self.scale = compute_scale(self.cfg)
+        self.data = None
+        self.error = None
+        self.last_update = None
+        # 数值补间状态
+        self.display = None
+        self.anim_from = None
+        self.anim_target = None
+        self.anim_start = 0.0
+        self.anim_gen = 0
+        self.anim_ms = max(300, min(1500, int(self.cfg.get("animate_ms", 750))))
+        self.flash_start = 0.0
+        self.flash_ms = 1000
+        self._close_hover = False
+        self._pin_hover = False
+        self._sort_hover = False
+        self.tray = None
+
+        self.root = tk.Tk()
+        self.root.title("CC Switch 今日用量")
+        self.root.protocol("WM_DELETE_WINDOW", self.quit_app)
+        self.root.overrideredirect(True)
+        self.root.configure(bg=TRANSPARENT)
+        try:
+            self.root.wm_attributes("-transparentcolor", TRANSPARENT)
+        except Exception:
+            pass
+        self.root.wm_attributes("-alpha", float(self.cfg.get("opacity", 0.95)))
+        self.root.wm_attributes("-topmost", bool(self.cfg.get("always_on_top", True)))
+
+        raw_canvas = tk.Canvas(self.root, bg=TRANSPARENT, highlightthickness=0, bd=0)
+        raw_canvas.pack(fill="both", expand=True)
+        self.canvas = ScaledCanvas(raw_canvas, self.scale)
+        raw_canvas.bind("<ButtonPress-1>", self.on_press)
+        raw_canvas.bind("<B1-Motion>", self.on_drag)
+        raw_canvas.bind("<ButtonRelease-1>", self.on_release)
+        raw_canvas.bind("<Button-3>", self.on_context)
+        raw_canvas.bind("<Motion>", self.on_motion)
+        raw_canvas.bind("<Leave>", lambda _e: self._clear_head_hover())
+
+        # 自绘右键菜单
+        self.menu_open = False
+        self.menu_hover = -1
+        self.menu_rects = []
+        self.menu_source = "widget"  # widget / tray，决定用哪套菜单项
+        self.menu_win = tk.Toplevel(self.root)
+        self.menu_win.withdraw()
+        self.menu_win.overrideredirect(True)
+        self.menu_win.configure(bg=TRANSPARENT)
+        try:
+            self.menu_win.wm_attributes("-transparentcolor", TRANSPARENT)
+        except Exception:
+            pass
+        self.menu_win.wm_attributes("-topmost", True)
+        raw_menu = tk.Canvas(self.menu_win, bg=TRANSPARENT, highlightthickness=0, bd=0)
+        raw_menu.pack(fill="both", expand=True)
+        self.menu_canvas = ScaledCanvas(raw_menu, self.scale)
+        raw_menu.bind("<Motion>", self.on_menu_motion)
+        raw_menu.bind("<ButtonPress-1>", self.on_menu_click)
+        raw_menu.bind("<Button-3>", lambda _e: self.hide_menu())
+        self.menu_win.bind("<KeyPress>", self.on_menu_key)
+
+        # 托盘悬浮小窗：自绘，替代系统 tooltip，只展示概览 + Token 消耗
+        self.popup_win = tk.Toplevel(self.root)
+        self.popup_win.withdraw()
+        self.popup_win.overrideredirect(True)
+        self.popup_win.configure(bg=TRANSPARENT)
+        try:
+            self.popup_win.wm_attributes("-transparentcolor", TRANSPARENT)
+        except Exception:
+            pass
+        self.popup_win.wm_attributes("-topmost", True)
+        try:
+            self.popup_win.wm_attributes("-alpha", 0.97)
+        except Exception:
+            pass
+        raw_popup = tk.Canvas(self.popup_win, bg=TRANSPARENT, highlightthickness=0, bd=0)
+        raw_popup.pack(fill="both", expand=True)
+        raw_popup.bind("<Button-3>", lambda _e: self.hide_popup())
+        self.popup_canvas = ScaledCanvas(raw_popup, self.scale)
+        self.popup_visible = False
+
+        # 排序下拉：独立小窗，复用菜单的视觉语言（圆角卡片 + hover 高亮 + 勾选）
+        self.sort_open = False
+        self.sort_hover = -1
+        self.sort_rects = []
+        self.sort_win = tk.Toplevel(self.root)
+        self.sort_win.withdraw()
+        self.sort_win.overrideredirect(True)
+        self.sort_win.configure(bg=TRANSPARENT)
+        try:
+            self.sort_win.wm_attributes("-transparentcolor", TRANSPARENT)
+        except Exception:
+            pass
+        self.sort_win.wm_attributes("-topmost", True)
+        raw_sort = tk.Canvas(self.sort_win, bg=TRANSPARENT, highlightthickness=0, bd=0)
+        raw_sort.pack(fill="both", expand=True)
+        self.sort_canvas = ScaledCanvas(raw_sort, self.scale)
+        raw_sort.bind("<Motion>", self.on_sort_motion)
+        raw_sort.bind("<ButtonPress-1>", self.on_sort_click)
+        raw_sort.bind("<Button-3>", lambda _e: self.hide_sort())
+        self.sort_win.bind("<KeyPress>", self.on_sort_key)
+
+        self.monitors = get_monitors()
+        try:
+            idx = int(self.cfg.get("monitor", 0))
+        except (TypeError, ValueError):
+            idx = 0
+        self.monitor_idx = max(0, min(idx, len(self.monitors) - 1))
+        self.pos_x, self.pos_y = self.default_position(self.monitor_idx)
+        try:
+            x, y = int(self.cfg.get("x")), int(self.cfg.get("y"))
+        except (TypeError, ValueError):
+            x, y = None, None
+        if x is not None and y is not None:
+            self.pos_x, self.pos_y = x, y
+            self.monitor_idx = self.monitor_at(x + self.actual_w // 2, y + 120)
+        self.root.geometry(f"{self.actual_w}x600+{self.pos_x}+{self.pos_y}")
+
+        self.refresh()
+        # 托盘图标在窗口映射后初始化，保证 hwnd 稳定
+        self.root.after(120, self._init_tray)
+        interval = max(3, int(self.cfg.get("refresh_seconds", 5))) * 1000
+        self.root.after(interval, self.tick)
+
+    def _init_tray(self):
+        """托盘不可用不应拖垮主界面，但要留下痕迹——静默吞异常曾让 NameError 隐身。"""
+        try:
+            hwnd = wintypes.HWND(int(self.root.frame(), 16))
+            self.tray = TrayIcon(hwnd, self.on_tray_event)
+            self._update_tray_tip()
+            self._poll_tray_hover()
+        except Exception:
+            self.tray = None
+            self._tray_error = True
+            try:
+                import traceback
+                traceback.print_exc()
+            except Exception:
+                pass
+
+    # ---------- 尺寸 / 多屏 ----------
+    @property
+    def actual_w(self):
+        return round(DESIGN_W * self.scale)
+
+    def actual_h(self, design_h):
+        return round(design_h * self.scale)
+
+    def menu_actual(self):
+        return round(MENU_W * self.scale), round(self.menu_height() * self.scale)
+
+    def virtual_bounds(self):
+        x1 = min(m["x"] for m in self.monitors)
+        y1 = min(m["y"] for m in self.monitors)
+        x2 = max(m["x"] + m["w"] for m in self.monitors)
+        y2 = max(m["y"] + m["h"] for m in self.monitors)
+        return x1, y1, x2 - x1, y2 - y1
+
+    def default_position(self, idx):
+        m = self.monitors[idx]
+        return m["x"] + m["w"] - self.actual_w - 40, m["y"] + 80
+
+    def monitor_at(self, x, y):
+        for i, m in enumerate(self.monitors):
+            if m["x"] <= x < m["x"] + m["w"] and m["y"] <= y < m["y"] + m["h"]:
+                return i
+        return self.monitor_idx
+
+    def toggle_topmost(self):
+        cur = bool(self.root.wm_attributes("-topmost"))
+        self.root.wm_attributes("-topmost", not cur)
+        self.cfg["always_on_top"] = not cur
+        save_config(self.cfg)
+        self.draw()
+
+    def close_rect(self):
+        """右上角 × 按钮命中区（design px），与 draw 中绘制保持一致。"""
+        return (DESIGN_W - 40, 20, DESIGN_W - 8, 50)
+
+    def pin_rect(self):
+        """图钉按钮命中区（design px），紧邻 × 左侧。"""
+        x2 = DESIGN_W - 46  # 334
+        return (x2 - 30, 20, x2, 50)
+
+    def sort_rect(self):
+        """模型明细排序下拉按钮命中区（design px），右对齐于内容区右边。
+
+        宽度按「排序 + 当前标签」实测宽度推导，两种标签下留白一致；
+        标题行的垂直中心是 313，按钮以它为中心上下对称。
+        """
+        right = DESIGN_W - DESIGN["pad"]
+        w_pre = self.measure(SORT_PREFIX, FONT["xxs"], family=FONT_FAMILY)
+        w_val = max(self.measure(o["short"], FONT["xxs"], family=FONT_FAMILY)
+                    for o in SORT_OPTIONS)
+        # 左内边距 + 图标 + 间距 + 「排序」 + 间距 + 标签 + 间距 + 箭头 + 右内边距
+        w = 10 + 8 + 6 + w_pre + 3 + w_val + 7 + 7 + 8
+        cy = SECTION_TITLE_Y
+        return (right - w, cy - SORT_H / 2, right, cy + SORT_H / 2)
+
+    def _clear_head_hover(self):
+        if self._close_hover or self._pin_hover or self._sort_hover:
+            self._close_hover = False
+            self._pin_hover = False
+            self._sort_hover = False
+            self.draw()
+
+    def on_press(self, event):
+        if self.menu_open:
+            self.hide_menu()
+            return
+        if self.sort_open:
+            self.hide_sort()
+            return
+        dx, dy = event.x / self.scale, event.y / self.scale
+        # 排序下拉按钮：展开选项，不启动拖拽
+        sr = self.sort_rect()
+        if sr[0] <= dx <= sr[2] and sr[1] <= dy <= sr[3]:
+            self.toggle_sort(event.x_root, event.y_root)
+            return
+        # 图钉按钮：切换置顶，不启动拖拽
+        pin = self.pin_rect()
+        if pin[0] <= dx <= pin[2] and pin[1] <= dy <= pin[3]:
+            self.toggle_topmost()
+            return
+        # × 按钮命中：收进托盘，不启动拖拽
+        close = self.close_rect()
+        if close[0] <= dx <= close[2] and close[1] <= dy <= close[3]:
+            self.minimize_to_tray()
+            return
+        self._drag_x = event.x_root - self.pos_x
+        self._drag_y = event.y_root - self.pos_y
+        self._moved = False
+        try:
+            self.canvas.grab_set()
+        except tk.TclError:
+            pass
+
+    def on_motion(self, event):
+        """检测 × / 图钉 / 排序按钮的 hover 态；事件坐标是设备像素，换算回 design px。"""
+        close = self.close_rect()
+        pin = self.pin_rect()
+        sr = self.sort_rect()
+        dx, dy = event.x / self.scale, event.y / self.scale
+        close_in = (close[0] <= dx <= close[2] and close[1] <= dy <= close[3])
+        pin_in = (pin[0] <= dx <= pin[2] and pin[1] <= dy <= pin[3])
+        sort_in = (sr[0] <= dx <= sr[2] and sr[1] <= dy <= sr[3])
+        if (close_in != self._close_hover or pin_in != self._pin_hover
+                or sort_in != self._sort_hover):
+            self._close_hover = close_in
+            self._pin_hover = pin_in
+            self._sort_hover = sort_in
+            self.draw()
+
+    def on_drag(self, event):
+        if not hasattr(self, "_drag_x"):
+            return
+        nx = event.x_root - self._drag_x
+        ny = event.y_root - self._drag_y
+        if abs(nx - self.pos_x) > 4 or abs(ny - self.pos_y) > 4:
+            self._moved = True
+        self.pos_x, self.pos_y = nx, ny
+        self.root.geometry(f"+{self.pos_x}+{self.pos_y}")
+
+    def on_release(self, _event):
+        try:
+            self.canvas.grab_release()
+        except tk.TclError:
+            pass
+        if hasattr(self, "_drag_x"):
+            del self._drag_x
+            del self._drag_y
+        if getattr(self, "_moved", False):
+            self.monitor_idx = self.monitor_at(self.pos_x + self.actual_w // 2, self.pos_y + 120)
+            self.cfg["monitor"] = self.monitor_idx
+            self.cfg["x"] = self.pos_x
+            self.cfg["y"] = self.pos_y
+            save_config(self.cfg)
+        self._moved = False
+
+    def on_context(self, event):
+        self.hide_sort()
+        self.menu_source = "widget"
+        self.show_menu(event.x_root, event.y_root)
+
+    # ---------- 托盘 / 窗口显隐 ----------
+    def on_tray_event(self, code):
+        """托盘消息回调（运行于 Tk 主线程，经 after 调度）。"""
+        if code == WM_RBUTTONUP:
+            self.hide_popup()
+            self.hide_sort()
+            self.menu_source = "tray"
+            pt = ctypes.wintypes.POINT()
+            ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+            self.show_menu(pt.x, pt.y)
+        elif code in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
+            self.hide_popup()
+            self.hide_menu()
+            self.show_from_tray()
+
+    def _tray_hover_step(self):
+        """单次判定：光标在托盘图标上则显示小窗，移出图标与小窗则收起。
+
+        托盘图标没有可靠的 hover 进出消息，统一用轮询判断光标位置。
+        """
+        try:
+            rect = self.tray.icon_rect() if self.tray else None
+        except Exception:
+            rect = None
+        if not rect:
+            if self.popup_visible:
+                self.hide_popup()
+            return
+        ix, iy, iw, ih = rect
+        pt = ctypes.wintypes.POINT()
+        ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+        on_icon = ix <= pt.x <= ix + iw and iy <= pt.y <= iy + ih
+        on_popup = False
+        if self.popup_visible:
+            rx, ry = self.popup_win.winfo_rootx(), self.popup_win.winfo_rooty()
+            on_popup = (rx <= pt.x <= rx + self.popup_win.winfo_width()
+                        and ry <= pt.y <= ry + self.popup_win.winfo_height())
+        # 鼠标停在小窗上时保持，方便阅读；菜单展开时让位给菜单
+        if on_icon and not self.menu_open and not self.popup_visible:
+            self.show_popup()
+        elif self.popup_visible and (self.menu_open or (not on_icon and not on_popup)):
+            self.hide_popup()
+
+    def _poll_tray_hover(self):
+        self._tray_hover_step()
+        self.root.after(140, self._poll_tray_hover)
+
+    def minimize_to_tray(self):
+        self.hide_menu()
+        self.hide_sort()
+        self._clear_head_hover()
+        self.root.withdraw()
+        self._update_tray_tip()
+
+    def show_from_tray(self):
+        self.root.deiconify()
+        self.root.lift()
+        if self.cfg.get("always_on_top", True):
+            self.root.wm_attributes("-topmost", True)
+
+    def _update_tray_tip(self):
+        """托盘悬浮信息改由自绘小窗承载，这里只负责在小窗可见时同步最新数值。"""
+        if getattr(self, "popup_visible", False):
+            self.draw_popup()
+
+    def quit_app(self):
+        self.hide_menu()
+        self.hide_popup()
+        self.hide_sort()
+        if self.tray:
+            self.tray.remove()
+            self.tray = None
+        self.root.destroy()
+    def tick(self):
+        self.refresh()
+        interval = max(3, int(self.cfg.get("refresh_seconds", 5))) * 1000
+        self.root.after(interval, self.tick)
+
+    def refresh(self):
+        self._refresh_impl()
+        self._update_tray_tip()
+
+    def _refresh_impl(self):
+        try:
+            self.data = fetch_usage(self.cfg["db_path"])
+            self.error = None
+        except Exception as exc:
+            self.error = str(exc)
+        self.last_update = datetime.now().strftime("%H:%M:%S")
+        if self.error:
+            self.display = None
+            self.anim_target = None
+            self.draw()
+            return
+        target = snapshot_values(self.data)
+        if self.display is None:
+            self.display = target
+            self.flash_start = time.monotonic()
+            self.draw()
+            self.root.after(40, self.fade_flash)
+            return
+        if target["total"] == self.display["total"] and target["models"] == self.display["models"]:
+            self.draw()
+            return
+        self.anim_gen += 1
+        self.anim_from = self.display
+        self.anim_target = target
+        self.anim_start = time.monotonic()
+        self.flash_start = self.anim_start
+        self.animate(self.anim_gen)
+
+    def animate(self, gen):
+        if self.anim_target is None or gen != self.anim_gen:
+            return
+        elapsed_ms = (time.monotonic() - self.anim_start) * 1000
+        p = min(1.0, elapsed_ms / self.anim_ms)
+        self.display = blend_snapshot(self.anim_from, self.anim_target, ease_out_cubic(p))
+        self.draw()
+        if p < 1.0:
+            self.root.after(30, lambda: self.animate(gen))
+        else:
+            self.display = self.anim_target
+            self.anim_target = None
+            self.anim_from = None
+            if self.flash_level() > 0:
+                self.root.after(40, self.fade_flash)
+
+    def fade_flash(self):
+        if self.flash_level() <= 0:
+            self.draw()
+            return
+        self.draw()
+        self.root.after(40, self.fade_flash)
+
+    def flash_level(self):
+        if not self.flash_start:
+            return 0.0
+        p = (time.monotonic() - self.flash_start) * 1000 / self.flash_ms
+        if p < 0 or p >= 1:
+            return 0.0
+        return math.sin(math.pi * p)
+
+    def measure(self, s, size, family=None, weight="normal"):
+        """用 Tk 字体度量真实文本宽度（device px），再换算回 design px。
+
+        等宽估算在 Bahnschrift 上会偏（不同字宽差异明显），所以副行拼接
+        必须实测宽度，否则间距会忽紧忽松。
+        """
+        fam = family or NUM_FAMILY
+        f = tkfont.Font(family=fam, size=max(1, round(size * self.scale)), weight=weight)
+        return f.measure(s) / self.scale
+
+    def text_on(self, canvas, x, y, s, size=None, color=None, weight="normal", anchor="w", family=None):
+        canvas.create_text(
+            x, y, text=s, anchor=anchor,
+            font=(family or FONT_FAMILY, size or FONT["sm"], weight),
+            fill=color or self.theme["text"],
+        )
+
+    def text(self, x, y, s, size=None, color=None, weight="normal", anchor="w"):
+        self.text_on(self.canvas, x, y, s, size, color, weight, anchor)
+
+    def num_on(self, canvas, x, y, s, size=None, color=None, weight="normal", anchor="w"):
+        """数字专用排版：Bahnschrift（DIN 风格）等宽数字，读数对齐更整齐。
+
+        只用纯数字/符号串——Bahnschrift 不含中文字形，中英混排会触发
+        字体回落导致字面不一致。混排请用 text_on 或拆成两段分别绘制。
+        """
+        if weight == "bold":
+            family, weight = NUM_SEMI, "normal"
+        elif weight == "light":
+            family, weight = NUM_FAMILY_LIGHT, "normal"
+        else:
+            family = NUM_FAMILY
+        canvas.create_text(
+            x, y, text=s, anchor=anchor,
+            font=(family, size or FONT["num_sm"], weight),
+            fill=color or self.theme["text"],
+        )
+
+    def draw_sort_button(self):
+        """「模型明细」右侧的排序下拉：可点区域 + 当前排序 + 下拉箭头。
+
+        可发现性优先：底色比卡片明显亮一档、描边用主题色、带「排序」前缀，
+        让它在深色卡片上第一眼就能被认出来是个可点的控件。
+        """
+        c, t = self.canvas, self.theme
+        x1, y1, x2, y2 = self.sort_rect()
+        active = self.sort_open or self._sort_hover
+        r = SORT_H / 2
+
+        if active:
+            rounded_rect(c, x1, y1, x2, y2, r, t["hover"], t["hit"])
+        else:
+            rounded_rect(c, x1, y1, x2, y2, r, t["sort_bg"], t["sort_border"])
+
+        cy = (y1 + y2) / 2
+        fg = t["text"] if active else t["muted"]
+
+        # 排序图标：三条从长到短、左对齐的横线，读作「降序」
+        ix, iy = x1 + 10, cy
+        for k, lw in enumerate((8, 6, 4)):
+            c.create_line(ix, iy - 4 + k * 4, ix + lw, iy - 4 + k * 4,
+                          fill=t["hit"] if active else t["faint"], width=1.8)
+
+        # 「排序」前缀（固定灰）+ 当前标签（高亮），两段分色才读得出「这是可切换的值」
+        px = x1 + 10 + 8 + 6
+        self.text_on(c, px, cy, SORT_PREFIX, FONT["xxs"], t["faint"])
+        px += self.measure(SORT_PREFIX, FONT["xxs"], family=FONT_FAMILY) + 3
+        self.text_on(c, px, cy, self.sort_label(), FONT["xxs"],
+                     t["text"] if active else t["hit"])
+
+        # 下拉箭头：收起指向下，展开指向上
+        ax = x2 - 9
+        ac = t["hit"] if self.sort_open else (t["text"] if self._sort_hover else t["faint"])
+        if self.sort_open:
+            c.create_line(ax - 3, cy + 1.5, ax, cy - 1.5, fill=ac, width=2)
+            c.create_line(ax, cy - 1.5, ax + 3, cy + 1.5, fill=ac, width=2)
+        else:
+            c.create_line(ax - 3, cy - 1.5, ax, cy + 1.5, fill=ac, width=2)
+            c.create_line(ax, cy + 1.5, ax + 3, cy - 1.5, fill=ac, width=2)
+
+    def design_height(self, count):
+        return DESIGN["row_top"] + DESIGN["row_h"] * count + DESIGN["footer_h"]
+
+    def draw(self):
+        c, t = self.canvas, self.theme
+        c.delete("all")
+        models = self.sorted_models()
+        max_models = max(1, int(self.cfg.get("max_models", 3)))
+        shown = models[:max_models]
+        W = DESIGN_W
+        left, right = DESIGN["pad"], W - DESIGN["pad"]
+        outer = DESIGN["outer"]
+        h = max(360, min(self.design_height(len(shown)), 720))
+        self.root.geometry(f"{self.actual_w}x{self.actual_h(h)}+{self.pos_x}+{self.pos_y}")
+
+        # 卡片 + 顶部渐变细线
+        rounded_rect(c, outer, outer, W - outer, h - outer, DESIGN["radius"], t["card"], t["card_border"])
+        seg_w = (right - left) / 24
+        for i in range(24):
+            x1 = left + i * seg_w
+            c.create_line(x1, 18, x1 + seg_w, 18,
+                          fill=mix_color(t["accent"], t["hit"], i / 23), width=2)
+
+        # 头部
+        alive = self.error is None
+        flash = self.flash_level()
+        dot_cx, dot_cy = 22, 32
+        if flash > 0:
+            c.create_oval(dot_cx - 9 * flash, dot_cy - 9 * flash,
+                          dot_cx + 9 * flash, dot_cy + 9 * flash,
+                          outline=mix_color(t["card"], t["cache"], 0.65 * flash), width=2)
+        c.create_oval(dot_cx - 8, dot_cy - 8, dot_cx + 8, dot_cy + 8, fill=t["pill"], outline="")
+        c.create_oval(dot_cx - 4, dot_cy - 4, dot_cx + 4, dot_cy + 4,
+                      fill=t["cache"] if alive else t["error"], outline="")
+        self.text(40, 35, "CC Switch · 今日用量", FONT["md"], t["text"], "bold")
+        d = (self.data or {}).get("date", date.today().isoformat())
+        self.text(40, 51, d, FONT["xxs"], t["muted"])
+        self.text(DESIGN_W - 84, 35, "LIVE", FONT["xxs"], t["cache"], "bold", "e")
+        # 图钉按钮：切换置顶；钉住时高亮并显示发光底，松开时暗淡
+        pinned = bool(self.cfg.get("always_on_top", True))
+        px1, py1, px2, py2 = self.pin_rect()
+        pcx, pcy = (px1 + px2) / 2, (py1 + py2) / 2
+        if self._pin_hover:
+            rounded_rect(c, px1, py1, px2, py2, 8, t["hover"])
+        if pinned:
+            c.create_oval(pcx - 9, pcy - 9, pcx + 9, pcy + 9,
+                          fill=mix_color(t["card"], t["accent"], 0.16), outline="")
+        pin_color = t["accent"] if pinned else (t["text"] if self._pin_hover else t["faint"])
+        c.create_oval(pcx - 4, pcy - 6, pcx + 4, pcy + 2, outline=pin_color, width=2)
+        c.create_line(pcx, pcy + 1, pcx, pcy + 7, fill=pin_color, width=2)
+        c.create_line(pcx - 4, pcy + 7, pcx + 4, pcy + 7, fill=pin_color, width=2)
+        # 右上角 × 收进托盘
+        bx1, by1, bx2, by2 = self.close_rect()
+        cx, cy = (bx1 + bx2) / 2, (by1 + by2) / 2
+        if self._close_hover:
+            rounded_rect(c, bx1, by1, bx2, by2, 8, t["hover"])
+        c.create_line(cx - 4, cy - 4, cx + 4, cy + 4,
+                      fill=t["text"] if self._close_hover else t["faint"], width=2)
+        c.create_line(cx + 4, cy - 4, cx - 4, cy + 4,
+                      fill=t["text"] if self._close_hover else t["faint"], width=2)
+        c.create_line(left, 64, right, 64, fill=t["divider"])
+
+        if self.error:
+            self.text(left, 100, "读取用量失败", FONT["md"], t["error"], "bold")
+            self.text(left, 124, self.error[:40], FONT["xs"], t["muted"])
+            self.footer(h)
+            return
+
+        disp_total = (self.display or snapshot_values(self.data))["total"]
+        rate = min(1.0, max(0.0, disp_total.get("hit_rate", 0.0)))
+
+        # 总成本（更新瞬间提亮）
+        self.text(left, 80, "今日总成本", FONT["xs"], t["muted"])
+        cost_color = mix_color(t["accent"], "#FFFFFF", 0.75 * flash) if flash > 0 else t["accent"]
+        self.num_on(c, left - 1, 112, fmt_money(disp_total["cost"]), FONT["value"], cost_color)
+        cny = float(disp_total["cost"]) * float(self.cfg.get("usd_to_cny", 7.2))
+        # 副行拆成「中文段 + 数字段」分别绘制：¥ 与中文走界面字体，纯数字走 DIN
+        self.text(left, 136, "≈ ", FONT["xs"], t["muted"])
+        cx0 = left + self.measure("≈ ", FONT["xs"], family=FONT_FAMILY)
+        self.text(cx0, 136, "¥", FONT["xs"], t["muted"])
+        cx0 += self.measure("¥", FONT["xs"], family=FONT_FAMILY) + 3
+        cny_s = f"{cny:,.2f}"
+        self.num_on(c, cx0, 136, cny_s, FONT["num_xs"], t["muted"])
+        cx0 += self.measure(cny_s, FONT["num_xs"]) + 8
+        c.create_oval(cx0, 134, cx0 + 3, 137, fill=t["faint"], outline="")
+        cx0 += 12
+        req_s = f"{int(disp_total['requests'])}"
+        self.num_on(c, cx0, 136, req_s, FONT["num_xs"], t["muted"])
+        cx0 += self.measure(req_s, FONT["num_xs"]) + 4
+        self.text(cx0, 136, "次请求", FONT["xs"], t["muted"])
+
+        # 命中率圆环：半径 34 保证内圈能容下百分比 + 标签两行
+        cx, cy, r = right - 34, 106, 34
+        c.create_arc(cx - r, cy - r, cx + r, cy + r, start=90, extent=360,
+                     style="arc", outline=t["track"], width=6)
+        if rate > 0:
+            arc_color = mix_color(t["hit"], "#FFFFFF", 0.6 * flash) if flash > 0 else t["hit"]
+            c.create_arc(cx - r, cy - r, cx + r, cy + r, start=90, extent=360 * rate,
+                         style="arc", outline=arc_color, width=6)
+        c.create_arc(cx - r + 8, cy - r + 8, cx + r - 8, cy + r - 8, start=90, extent=360,
+                     style="arc", outline=t["divider"], width=1)
+        self.num_on(c, cx, cy - 7, f"{rate * 100:.1f}%", FONT["num_lg"], t["text"], "bold", "center")
+        self.text(cx, cy + 10, "缓存命中", FONT["xxs"], t["muted"], anchor="center")
+        c.create_line(left, 152, right, 152, fill=t["divider"])
+
+        # Token 消耗
+        self.text(left, 170, "Token 消耗", FONT["sm"], t["text"], "bold")
+        tokens = [
+            ("输入", disp_total["input"], t["input"]),
+            ("输出", disp_total["output"], t["output"]),
+            ("缓存", disp_total["cache"], t["cache"]),
+        ]
+        max_val = max((v for _, v, _ in tokens), default=1) or 1
+        for i, (label, val, color) in enumerate(tokens):
+            y = 192 + i * 31
+            self.text(left, y, label, FONT["sm"], t["muted"])
+            self.num_on(c, right, y, fmt_tokens(val), FONT["num_md"], t["text"], "bold", "e")
+            by = y + 13
+            c.create_line(left, by, right, by, fill=t["track"], width=4, capstyle="round")
+            bw = int((right - left) * max(val, 0) / max_val)
+            if bw > 0:
+                c.create_line(left, by, left + bw, by, fill=color, width=4, capstyle="round")
+
+        c.create_line(left, 296, right, 296, fill=t["divider"])
+        self.text(left, SECTION_TITLE_Y, "模型明细", FONT["sm"], t["text"], "bold")
+        self.draw_sort_button()
+
+        pill_w = DESIGN["pill_w"]
+        disp_models = (self.display or snapshot_values(self.data))["models"]
+        for i, m in enumerate(shown):
+            y = DESIGN["row_top"] + i * DESIGN["row_h"]
+            dv = disp_models.get((m["model"], m["source"]), m)
+            name = m["model"]
+            if len(name) > 20:
+                name = name[:19] + "…"
+            self.text(left, y, name, FONT["sm"], t["text"], "bold")
+            self.num_on(c, right, y, fmt_money(dv["cost"]), FONT["num_sm"], t["accent"], "bold", "e")
+            detail = (f"输入 {fmt_tokens(dv['input'])}  ·  输出 {fmt_tokens(dv['output'])}"
+                      f"  ·  缓存 {fmt_tokens(dv['cache'])}  ·  共 {fmt_tokens(dv['total'])}")
+            self.text(left, y + 19, detail, FONT["xxs"], t["muted"])
+            bar_end = right - pill_w - 10
+            by = y + 38
+            c.create_line(left, by, bar_end, by, fill=t["track"], width=4, capstyle="round")
+            bw = int((bar_end - left) * max(0.0, min(1.0, dv["hit_rate"])))
+            if bw > 0:
+                c.create_line(left, by, left + bw, by, fill=t["hit"], width=4, capstyle="round")
+            self.text(left, y + 52, "命中", FONT["xxs"], t["faint"])
+            hit_x = left + self.measure("命中", FONT["xxs"], family=FONT_FAMILY) + 3
+            self.num_on(c, hit_x, y + 52, f"{dv['hit_rate'] * 100:.1f}%", FONT["num_xs"], t["faint"])
+            rounded_rect(c, right - pill_w, y + 31, right, y + 49, 8, t["pill"])
+            self.text(right - pill_w / 2, y + 40, m["source_label"][:9], FONT["xxs"], t["muted"], anchor="center")
+
+        self.footer(h)
+
+    def footer(self, h):
+        t, c = self.theme, self.canvas
+        W = DESIGN_W
+        c.create_line(DESIGN["pad"], h - 44, W - DESIGN["pad"], h - 44, fill=t["divider"])
+        interval = max(3, int(self.cfg.get("refresh_seconds", 5)))
+        self.text(DESIGN["pad"], h - 24, f"自动刷新 {interval}s  ·  更新于 {self.last_update or '--:--:--'}",
+                  FONT["xxs"], t["faint"])
+        self.text(W - DESIGN["pad"], h - 24, "图钉置顶  ·  拖动  ·  右键菜单", FONT["xxs"], t["faint"], anchor="e")
+
+    def run(self):
+        self.root.mainloop()
