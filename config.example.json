@@ -1,0 +1,15 @@
+{
+  "db_path": null,
+  "refresh_seconds": 5,
+  "animate_ms": 750,
+  "ui_scale": "auto",
+  "opacity": 0.95,
+  "always_on_top": true,
+  "usd_to_cny": 7.2,
+  "max_models": 3,
+  "sort_by": "cost",
+  "theme": "dark",
+  "monitor": 0,
+  "x": null,
+  "y": null
+}

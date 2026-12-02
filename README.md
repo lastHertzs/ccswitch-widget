@@ -58,6 +58,8 @@ python usage_widget.py
 > `start_widget.vbs` 里写死了 `pythonw.exe` 与脚本本身的绝对路径，换机器/换目录后需要改成你自己的路径。
 > 若 `pythonw.exe` 已在 `PATH` 中，也可以直接把脚本内容换成 `ws.Run "pythonw usage_widget.py", 0, False`。
 
+首次启动会自动生成 `config.json`（内容来自 `config.example.json`），并把挂件落在主屏右上角。
+
 退出方式：**右键任意位置的挂件 → 隐藏到托盘**，再**右键托盘图标 → 退出程序**。
 
 ---
@@ -110,11 +112,32 @@ python usage_widget.py
 
 ## 配置
 
-配置文件为项目根目录的 `config.json`。所有键都有默认值，**缺失或损坏时会自动回退到默认值**，可以只写你想改的项。
+### 配置文件从哪来
+
+仓库里只有模板 `config.example.json`，**真正的 `config.json` 不进版本控制**——它含窗口坐标这类机器相关状态，换台电脑就该是另一份。
+
+首次启动时程序会拿着模板自动生成 `config.json`，一般不需要你手动做什么。若想提前改配置，先复制一份：
+
+```bash
+cp config.example.json config.json
+```
+
+> Windows 上在资源管理器里复制粘贴、重命名成 `config.json` 也一样。文件名必须是 `config.json`，且与 `usage_widget.py` 同级。
+
+`config.json` 缺失、损坏、或少了某个键，都会回退到默认值，所以也可以只手写你想改的那几项：
+
+```json
+{
+  "refresh_seconds": 10,
+  "theme": "light"
+}
+```
+
+### 配置项
 
 | 键 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `db_path` | string | `~/.cc-switch/cc-switch.db` | CC Switch 数据库路径 |
+| `db_path` | string \| null | `null` | CC Switch 数据库路径；`null` 自动定位 `~/.cc-switch/cc-switch.db` |
 | `refresh_seconds` | int | `5` | 自动刷新间隔，最小 3 秒 |
 | `animate_ms` | int | `750` | 数值补间时长，钳制 300–1500 ms |
 | `ui_scale` | `"auto"` \| float | `"auto"` | `auto` 按系统 DPI 补偿；也可手动指定 0.6–2.0 |
@@ -127,9 +150,25 @@ python usage_widget.py
 | `monitor` | int | `0` | 首次启动的屏幕索引（0 = 主屏），决定默认落点；拖动后自动更新 |
 | `x` / `y` | int \| null | `null` | 窗口坐标；`null` 时按 `monitor` 定位到该屏右上角 |
 
-> `x` / `y` / `monitor` 会在拖动后自动写回，属于运行时状态。
+> `x` / `y` / `monitor` 会在拖动后自动写回，属于运行时状态，这也是 `config.json` 不适合入库的原因。
 > `theme` 目前没有界面切换入口，需手改配置并重启挂件。
 > `config.json` 里若存在代码中未定义的键（如 `flash_ms`），加载时会被保留但不生效。
+
+### 数据库不在默认位置
+
+CC Switch 装在非默认路径、或用便携版时，把 `db_path` 指过去：
+
+```json
+{
+  "db_path": "D:/tools/cc-switch/data/cc-switch.db"
+}
+```
+
+支持 `~` 展开（`"~/my/cc-switch.db"`）。路径写错、为空或类型不对，都不会崩溃——会静默回退到默认位置，面板上若仍读不到数据就会显示「读取用量失败」并给出原因。
+
+### 恢复默认
+
+删掉 `config.json` 再启动，程序会按模板重新生成一份。窗口位置、排序选择等也会一起重置。
 
 ---
 
@@ -164,7 +203,7 @@ python usage_widget.py
 usage_widget.py        入口：DPI 预处理 + main()
 ccsw/
   theme.py             设计令牌、字体阶梯、深浅主题色板、布局常量
-  config.py            配置读写与默认值
+  config.py            配置读写、默认值与首次生成
   fmt.py               数字格式化 + 动画插值
   datasource.py        SQLite 只读查询与聚合
   draw.py              画布原语（圆角矩形 / 颜色混合 / 线性图标）
@@ -173,6 +212,8 @@ ccsw/
   ui_popup.py          托盘悬浮小窗 Mixin
   ui_sort.py           排序下拉 Mixin
   widget.py            主类 UsageWidget
+config.example.json    配置模板（入库）
+config.json            本地配置（运行时生成，不入库）
 docs/                  README 用截图
 ```
 
@@ -213,9 +254,13 @@ python usage_widget.py
 单独调数据层（不启动界面，适合排查「读不到数据」）：
 
 ```python
-from ccsw.config import load_config
+from ccsw.config import load_config, resolve_db_path
 from ccsw.datasource import fetch_usage
-print(fetch_usage(load_config()["db_path"]))
+
+cfg = load_config()
+db = resolve_db_path(cfg["db_path"])   # None 会解析成 ~/.cc-switch/cc-switch.db
+print(db)
+print(fetch_usage(db))
 ```
 
 清空 `__pycache__` 后重跑可排除旧的字节码缓存。
@@ -257,7 +302,11 @@ ScaledCanvas / get_monitors / TrayIcon
 
 **显示「读取用量失败」**
 
-面板上会直接显示异常信息。依次确认：`db_path` 指向的文件存在、CC Switch 至少运行过一次、当天有请求记录（没有记录时会退回 `usage_daily_rollups`，若那里也没有数据则显示 0）。
+面板上会直接显示异常信息。依次确认：`db_path` 指向的文件存在（`null` 时会自动找 `~/.cc-switch/cc-switch.db`）、CC Switch 至少运行过一次、当天有请求记录（没有记录时会退回 `usage_daily_rollups`，若那里也没有数据则显示 0）。
+
+**找不到 `config.json`，是不是装错了**
+
+不是。它本来就不在仓库里，首次启动时由 `config.example.json` 自动生成。想提前改配置就手动复制一份，参见「配置」一节。
 
 **¥ 金额和实际账单对不上**
 
@@ -276,7 +325,6 @@ ScaledCanvas / get_monitors / TrayIcon
 ## 已知限制
 
 - `start_widget.vbs` 中的 Python 路径需按本机环境修改
-- 窗口坐标与数据库绝对路径存在 `config.json` 中，若仓库公开建议改为本地生成（`.gitignore` 掉 `config.json`，另提供 `config.example.json`）
 - 由 agent 会话启动的 GUI 进程会随会话结束被回收，正式使用请自行双击启动脚本
 - 实时数据依赖 CC Switch 写入 `proxy_request_logs` 的时延，刷新间隔最小 3 秒，不追求秒级同步
 

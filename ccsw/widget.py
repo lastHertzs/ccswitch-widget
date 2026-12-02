@@ -14,7 +14,7 @@ from datetime import date, datetime
 import tkinter as tk
 from tkinter import font as tkfont
 
-from .config import load_config, save_config
+from .config import load_config, resolve_db_path, save_config
 from .datasource import fetch_usage
 from .draw import menu_icon, mix_color, rounded_rect
 from .fmt import (blend_snapshot, ease_out_cubic, fmt_money, fmt_tokens, lerp,
@@ -405,7 +405,7 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
 
     def _refresh_impl(self):
         try:
-            self.data = fetch_usage(self.cfg["db_path"])
+            self.data = fetch_usage(resolve_db_path(self.cfg.get("db_path")))
             self.error = None
         except Exception as exc:
             self.error = str(exc)

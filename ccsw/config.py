@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""配置读写：config.json 持久化，含默认值与容错。"""
+"""配置读写：config.json 持久化，含默认值与容错。
+
+config.json 是**本地运行时文件**，含窗口坐标等机器相关状态，不进版本控制；
+仓库里只保留 config.example.json 作为模板，首次启动时自动复制一份。
+"""
 
 import json
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = BASE_DIR / "config.json"
+EXAMPLE_PATH = BASE_DIR / "config.example.json"
+
+# 数据库默认位置：不写死绝对路径，换机器也能用
+DEFAULT_DB = Path.home() / ".cc-switch" / "cc-switch.db"
 
 DEFAULT_CONFIG = {
-    "db_path": str(Path.home() / ".cc-switch" / "cc-switch.db"),
+    "db_path": None,      # null = 自动定位 ~/.cc-switch/cc-switch.db
     "refresh_seconds": 5,
     "animate_ms": 750,
     "ui_scale": "auto",   # "auto" 按系统 DPI 补偿，或 0.6~2.0 手动指定
@@ -25,12 +33,39 @@ DEFAULT_CONFIG = {
 }
 
 
+def resolve_db_path(value):
+    """把配置里的 db_path 解析成真实路径；空值/非法值回退到默认位置。"""
+    if isinstance(value, str) and value.strip():
+        try:
+            return str(Path(value).expanduser())
+        except (OSError, ValueError):
+            pass
+    return str(DEFAULT_DB)
+
+
+def _seed_config():
+    """首次运行：照抄 config.example.json 生成 config.json；模板缺失或损坏则用内置默认值。"""
+    data = dict(DEFAULT_CONFIG)
+    try:
+        with open(EXAMPLE_PATH, "r", encoding="utf-8") as f:
+            example = json.load(f)
+        if isinstance(example, dict):
+            data.update(example)
+    except Exception:
+        pass
+    save_config(data)
+
+
 def load_config():
-    """读配置；缺失键用默认值补齐，文件损坏时回退到默认值。"""
+    """读配置；缺失时先按模板生成，缺键用默认值补齐，文件损坏时回退到默认值。"""
+    if not CONFIG_PATH.exists():
+        _seed_config()
     cfg = dict(DEFAULT_CONFIG)
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            cfg.update(json.load(f))
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            cfg.update(loaded)
     except Exception:
         pass
     return cfg

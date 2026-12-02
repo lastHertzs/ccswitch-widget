@@ -5,5 +5,8 @@
 *.png
 !docs/*.png
 
+# 本地运行时配置：含窗口坐标等机器相关状态，由程序自动生成
+config.json
+
 __pycache__/
 *.py[cod]
