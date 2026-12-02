@@ -43,7 +43,7 @@
 ## 快速开始
 
 ```bash
-git clone <你的仓库地址> ccswitch-widget
+git clone https://github.com/lastHertzs/ccswitch-widget.git
 cd ccswitch-widget
 ```
 
@@ -284,4 +284,4 @@ ScaledCanvas / get_monitors / TrayIcon
 
 ## 许可证
 
-未指定。如需开源请补充 LICENSE 文件。
+[MIT](LICENSE)
