@@ -93,7 +93,7 @@ class PopupMixin:
 
         rate = min(1.0, max(0.0, float(total.get("hit_rate", 0) or 0)))
         # 总成本：金额用 DIN 风格数字，字号最大、层级最强
-        cny = float(total.get("cost", 0) or 0) * float(self.cfg.get("usd_to_cny", 7.2))
+        cny = float(total.get("cost", 0) or 0) * self.fx_rate
         self.text_on(c, left, 77, "今日总成本", FONT["xs"], t["muted"])
         self.num_on(c, left - 1, 109, fmt_money(total.get("cost", 0)), FONT["value"], t["accent"])
         # 副行：≈ ¥金额 · 请求数；¥ 与中文走界面字体，纯数字走 DIN，按实测宽度拼接
@@ -145,9 +145,18 @@ class PopupMixin:
         c.create_line(left, H - 40, right, H - 40, fill=t["divider"])
         self.text_on(c, left, H - 22, "共", FONT["xxs"], t["faint"])
         tot_x = left + self.measure("共", FONT["xxs"], family=FONT_FAMILY) + 3
-        self.num_on(c, tot_x, H - 22, fmt_tokens(total.get("total", 0)), FONT["num_xs"], t["muted"])
-        # 右下角「更新 时间」：时间右对齐，标签紧贴其左侧实测宽度
+        tot_s = fmt_tokens(total.get("total", 0))
+        self.num_on(c, tot_x, H - 22, tot_s, FONT["num_xs"], t["muted"])
+        # 右下角「更新 时间」：时间右对齐，标签紧贴其左侧
         ts = self.last_update or "--:--:--"
+        upd_right = right - self.measure(ts, FONT["num_xs"]) - 4
+        upd_left = upd_right - self.measure("更新", FONT["xxs"], family=FONT_FAMILY)
         self.num_on(c, right, H - 22, ts, FONT["num_xs"], t["faint"], anchor="e")
-        upd_x = right - self.measure(ts, FONT["num_xs"]) - 4
-        self.text_on(c, upd_x, H - 22, "更新", FONT["xxs"], t["faint"], anchor="e")
+        self.text_on(c, upd_right, H - 22, "更新", FONT["xxs"], t["faint"], anchor="e")
+        # 汇率标注：插在「共 N」与「更新」之间，空间够才画，避免挤成一团
+        if self.fx_rate:
+            suffix = {"manual": "手动", "off": "固定", "fallback": "兜底"}.get(self.fx_kind, "")
+            label = f"{self.fx_rate:.2f}" + (f" {suffix}" if suffix else "")
+            bx = tot_x + self.measure(tot_s, FONT["num_xs"]) + 14
+            if bx + self.measure(label, FONT["xxs"], family=FONT_FAMILY) < upd_left - 10:
+                self.text_on(c, bx, H - 22, label, FONT["xxs"], t["faint"])

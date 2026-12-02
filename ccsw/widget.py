@@ -19,6 +19,7 @@ from .datasource import fetch_usage
 from .draw import menu_icon, mix_color, rounded_rect
 from .fmt import (blend_snapshot, ease_out_cubic, fmt_money, fmt_tokens, lerp,
                   snapshot_values)
+from .fx import RateCache, resolve as resolve_fx, should_fetch
 from .theme import (DESIGN, DESIGN_W, FONT, FONT_FAMILY, MENU_W, NUM_FAMILY,
                     NUM_FAMILY_LIGHT, NUM_SEMI, POPUP_H, POPUP_W,
                     SECTION_TITLE_Y, SORT_H, SORT_OPTION_H, SORT_OPTIONS,
@@ -37,6 +38,11 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         self.cfg = load_config()
         self.theme = pick_theme(self.cfg.get("theme", "dark"))
         self.scale = compute_scale(self.cfg)
+        # 汇率缓存：启动时后台拉一次，之后进程内一直复用（汇率一天一变，没必要反复请求）。
+        # 先按配置算出可用值（手动值 / 兜底值），保证首帧就有数字可画。
+        self.fx = RateCache()
+        self.fx_rate, self.fx_kind = resolve_fx(self.cfg, self.fx)
+        self._fx_poll = 0
         self.data = None
         self.error = None
         self.last_update = None
@@ -156,10 +162,57 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         self.root.geometry(f"{self.actual_w}x600+{self.pos_x}+{self.pos_y}")
 
         self.refresh()
+        # 汇率在界面出来后异步拉，不占启动时间
+        self._init_fx()
         # 托盘图标在窗口映射后初始化，保证 hwnd 稳定
         self.root.after(120, self._init_tray)
         interval = max(3, int(self.cfg.get("refresh_seconds", 5))) * 1000
         self.root.after(interval, self.tick)
+
+    # ---------- 汇率 ----------
+    def _init_fx(self):
+        """启动时按需拉一次汇率。拉取在后台线程，界面先用兜底值照常显示。"""
+        if not should_fetch(self.cfg):
+            return
+        self.fx.fetch_async()
+        self.root.after(300, self._poll_fx)
+
+    def _poll_fx(self):
+        """轮询拉取结果：拉到就重算并重绘，还在拉就继续等，超时放弃（保持兜底值）。"""
+        if not self.fx.fetching:
+            if self.fx.tried:
+                self.apply_fx()
+            return
+        self._fx_poll += 1
+        # 两个源各 6s 超时，最多等 15 秒；之后不再强求，避免空转的定时器
+        if self._fx_poll < 50:
+            self.root.after(300, self._poll_fx)
+
+    def apply_fx(self):
+        """重新解算汇率；数值变了才重绘，避免无意义的整屏重画。"""
+        rate, kind = resolve_fx(self.cfg, self.fx)
+        if (rate, kind) != (self.fx_rate, self.fx_kind):
+            self.fx_rate, self.fx_kind = rate, kind
+            self.draw()
+            self._update_tray_tip()
+
+    def draw_fx_badge(self, c, x, y):
+        """副行末尾的汇率小标：告诉用户这个 ¥ 是怎么算出来的。
+
+        `6.68` 不加修饰 = 联网拿到的实时值；`6.68 手动` = 配置里写死的；
+        `7.20 兜底` = 没联网成功，用的是 fallback。
+        """
+        if not self.fx_rate:
+            return
+        t = self.theme
+        suffix = {"manual": "手动", "off": "固定", "fallback": "兜底"}.get(self.fx_kind, "")
+        c.create_oval(x - 1, y - 2, x + 2, y + 1, fill=t["faint"], outline="")
+        x += 11
+        rate_s = f"{self.fx_rate:.2f}"
+        self.num_on(c, x, y, rate_s, FONT["num_xs"], t["faint"])
+        if suffix:
+            x += self.measure(rate_s, FONT["num_xs"]) + 3
+            self.text(x, y, suffix, FONT["xxs"], t["faint"])
 
     def _init_tray(self):
         """托盘不可用不应拖垮主界面，但要留下痕迹——静默吞异常曾让 NameError 隐身。"""
@@ -618,7 +671,7 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         self.text(left, 80, "今日总成本", FONT["xs"], t["muted"])
         cost_color = mix_color(t["accent"], "#FFFFFF", 0.75 * flash) if flash > 0 else t["accent"]
         self.num_on(c, left - 1, 112, fmt_money(disp_total["cost"]), FONT["value"], cost_color)
-        cny = float(disp_total["cost"]) * float(self.cfg.get("usd_to_cny", 7.2))
+        cny = float(disp_total["cost"]) * self.fx_rate
         # 副行拆成「中文段 + 数字段」分别绘制：¥ 与中文走界面字体，纯数字走 DIN
         self.text(left, 136, "≈ ", FONT["xs"], t["muted"])
         cx0 = left + self.measure("≈ ", FONT["xs"], family=FONT_FAMILY)
@@ -633,6 +686,8 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         self.num_on(c, cx0, 136, req_s, FONT["num_xs"], t["muted"])
         cx0 += self.measure(req_s, FONT["num_xs"]) + 4
         self.text(cx0, 136, "次请求", FONT["xs"], t["muted"])
+        cx0 += self.measure("次请求", FONT["xs"], family=FONT_FAMILY) + 10
+        self.draw_fx_badge(c, cx0, 136)
 
         # 命中率圆环：半径 34 保证内圈能容下百分比 + 标签两行
         cx, cy, r = right - 34, 106, 34
