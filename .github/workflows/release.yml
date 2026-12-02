@@ -1,0 +1,103 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 版本号三处必须一致：tag、ccsw/__init__.py、产物文件名。
+      # 不一致就直接失败，别发出去一个版本号对不上的包。
+      - name: 校验版本号与 tag 一致
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          src=$(python -c "import ccsw; print(ccsw.__version__)")
+          echo "tag=$tag  source=$src"
+          if [ "$tag" != "$src" ]; then
+            echo "::error::tag v$tag 与 ccsw/__init__.py 的 $src 不一致"
+            exit 1
+          fi
+
+      # 项目声明支持 3.9+，实际只用标准库。用 ast 的 feature_version 逐个版本过语法，
+      # 比装多个解释器可靠——避免了「用了新语法却还在 README 写 3.9」。
+      - name: 多版本语法校验
+        shell: bash
+        run: |
+          python - <<'PY'
+          import ast, pathlib, sys
+
+          targets = [(3, 9), (3, 10), (3, 11), (3, 12), (3, 13)]
+          files = [pathlib.Path("usage_widget.py")] + sorted(pathlib.Path("ccsw").glob("*.py"))
+          bad = 0
+          for path in files:
+              src = path.read_text(encoding="utf-8")
+              for ver in targets:
+                  try:
+                      ast.parse(src, filename=str(path), feature_version=ver)
+                  except SyntaxError as exc:
+                      print(f"FAIL {path} @ {ver[0]}.{ver[1]}: {exc}")
+                      bad = 1
+          print(f"{len(files)} 个文件 × {len(targets)} 个版本，", "全部通过" if not bad else "存在不兼容语法")
+          sys.exit(bad)
+          PY
+          # 再让当前解释器真编译一遍，确保没有 ast 查不出的问题
+          python -m py_compile usage_widget.py ccsw/*.py
+
+      - name: 冒烟测试（不启动 GUI）
+        shell: bash
+        run: |
+          python - <<'PY'
+          import ccsw
+          from ccsw import update, fx, config
+          assert ccsw.__version__, "版本号为空"
+          assert update.parse_version("v1.2.3") == (1, 2, 3)
+          assert update.is_newer("0.1.0", "v0.2.0") is True
+          assert update.is_newer("0.2.0", "v0.2.0") is False
+          assert update.is_newer("abc", "v0.2.0") is False
+          assert update.parse_feed("<feed xmlns='http://www.w3.org/2005/Atom'/>") is None
+          assert fx.is_manual(7.0) and not fx.is_manual(0) and not fx.is_manual("7")
+          print("smoke OK", ccsw.__version__)
+          PY
+
+      # 资产名必须固定：程序的「永远最新」链接依赖它
+      #   releases/latest/download/ccswitch-widget-source.zip
+      - name: 打包源码
+        shell: bash
+        run: |
+          mkdir -p stage/ccswitch-widget
+          cp -r ccsw usage_widget.py start_widget.vbs tray.ico \
+                config.example.json README.md LICENSE stage/ccswitch-widget/
+          find stage -name "__pycache__" -type d -prune -exec rm -rf {} +
+          find stage -name "*.pyc" -delete
+          # config.json 是本机运行时配置，绝不入包
+          test ! -f stage/ccswitch-widget/config.json
+          cd stage && 7z a -tzip ../ccswitch-widget-source.zip ccswitch-widget >/dev/null
+          cd .. && ls -lh ccswitch-widget-source.zip
+          echo "--- 包内清单 ---" && 7z l ccswitch-widget-source.zip | tail -20
+
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ccswitch-widget-source.zip
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            源码包，解压后双击 `start_widget.vbs` 即可运行（需 Python 3.9+）。
+
+            首次启动会自动生成 `config.json`，不覆盖你已有的配置。
+
+            程序内如需检查更新，右键菜单 →「版本」。

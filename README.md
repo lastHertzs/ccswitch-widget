@@ -18,6 +18,8 @@
 - **托盘常驻**：点 × 收进托盘；悬停托盘图标弹出概览小窗；托盘右键有菜单
 - **无边框圆角 + 置顶**：头部图钉可切换置顶，整窗可自由拖拽（支持多屏）
 - **响应式缩放**：基于 design px + 缩放层，1920×1080 / 2560×1440 / 任意 DPI 下物理尺寸一致
+- **自动汇率**：启动时联网取 USD→CNY，失败静默回退，界面上标明汇率来源
+- **更新提示**：启动后检查新版本，有更新时页脚与菜单会提示（零 API 配额）
 
 <p>
   <img src="docs/tray-popup.png" width="220" alt="托盘悬浮小窗">
@@ -34,13 +36,27 @@
 | 项目 | 要求 |
 |---|---|
 | 操作系统 | **Windows**（当前仅支持，见「跨平台」一节） |
-| Python | 3.9+（开发与验证环境为 3.14.4；代码未使用 3.9 之后的新语法） |
+| Python | 3.9+（开发与验证环境为 3.14.4；CI 用 `ast` 逐版本校验 3.9–3.13 语法兼容） |
 | 依赖 | 无。Tk 需随 Python 安装（Windows 官方安装包默认包含） |
 | 数据源 | 本机已运行 **CC Switch**，存在 `~/.cc-switch/cc-switch.db` |
 
 ---
 
 ## 快速开始
+
+### 方式一：下载 Release（推荐，无需 git）
+
+从 [Releases](https://github.com/lastHertzs/ccswitch-widget/releases) 下载最新的 `ccswitch-widget-source.zip`，解压到任意目录，双击 `start_widget.vbs` 即可。
+
+需要 Python 3.9+ 且 `pythonw.exe` 在 `PATH` 中（官方安装包勾选「Add Python to PATH」即满足）。
+
+这个链接始终指向最新版，可以收藏：
+
+```
+https://github.com/lastHertzs/ccswitch-widget/releases/latest/download/ccswitch-widget-source.zip
+```
+
+### 方式二：克隆仓库
 
 ```bash
 git clone https://github.com/lastHertzs/ccswitch-widget.git
@@ -79,6 +95,7 @@ python usage_widget.py
 | 点击头部图钉 | 切换置顶 / 取消置顶（置顶时图钉为金色） |
 | 点击头部 × | 收进系统托盘 |
 | 点击「排序」胶囊 | 展开排序下拉（金额 / Token 用量） |
+| 点击页脚「新版本 …」 | 打开 Release 页面（仅在有新版时出现） |
 | 右键卡片 | 打开右键菜单 |
 
 ### 右键菜单快捷键
@@ -88,6 +105,7 @@ python usage_widget.py
 | 键 | 动作 |
 |---|---|
 | `R` | 立即刷新 |
+| `V` | 打开版本 / Release 页面 |
 | `X` | 隐藏到托盘 |
 | `S` | 显示挂件（仅托盘菜单） |
 | `Q` | 退出程序（仅托盘菜单） |
@@ -247,10 +265,12 @@ ccsw/
   ui_menu.py           右键菜单 Mixin
   ui_popup.py          托盘悬浮小窗 Mixin
   ui_sort.py           排序下拉 Mixin
+  update.py            版本检查（GitHub Release atom feed）
   widget.py            主类 UsageWidget
 config.example.json    配置模板（入库）
 config.json            本地配置（运行时生成，不入库）
 docs/                  README 用截图
+.github/workflows/     release.yml：打 tag 自动打包发布
 ```
 
 依赖方向单向，不允许反向引用：
@@ -356,9 +376,67 @@ ScaledCanvas / get_monitors / TrayIcon
 
 主题只在启动时读取一次，需要退出进程后重新启动。
 
+**页脚没出现「新版本」，是不是检查坏了**
+
+检查是静默的，断网或 GitHub 不可达时不会有任何提示（这是设计如此）。另外程序启动 2.5 秒后才查，且只查一次——挂件长时间运行期间不会重复检查。想看最新版直接开 Release 页面。
+
+**菜单里「版本」项显示的是 `v0.1.0`**
+
+这表示当前已是最新版。只有远端确实更新时才会变成 `新版本 vX.Y.Z`。
+
 **数字字体看起来偏小**
 
 这是 Bahnschrift 的字面特性，已通过 `num_*` 字阶补偿；如需进一步调整可改 `ccsw/theme.py` 的 `FONT`。
+
+---
+
+## 版本与更新
+
+### 当前版本在哪看
+
+主面板左下角页脚：`v0.1.0  ·  自动刷新 5s  ·  17:52:54`。版本号由 `ccsw/__init__.py` 的 `__version__` 唯一维护。
+
+### 发现新版本时
+
+启动约 2.5 秒后，程序会在后台查一次 GitHub Release。查到新版时：
+
+- 页脚右侧的操作提示换成青色的 `新版本 v0.2.0  ·  点此更新`，**这段文字可点击**
+- 右键菜单里「版本」项变成 `新版本 v0.2.0`，右侧提示 `↑`
+
+点任意一处都会在浏览器打开 Release 页面，由你决定是否下载。
+
+**为什么不自动更新**：程序正在运行，Windows 上替换自身文件不可靠（文件占用、杀毒锁定、替换到一半崩了会剩个坏包）。只提示、手动替换，比装作能自动更新稳。
+
+### 怎么实现的（零配额）
+
+版本探测走 `https://github.com/lastHertzs/ccswitch-widget/releases.atom`——GitHub 官方的 Release 通知流，**无需认证、不计 API 配额**。
+
+对比一下：`api.github.com/repos/.../releases/latest` 匿名限 60 次/小时且按 IP 计，用户一多就 403 且报错信息对用户毫无意义。实测未发布任何 Release 时 atom feed 返回空 `<feed>`，程序会正确判定"无新版"，不会误报。
+
+拉取失败（断网、源站故障、XML 异常）一律静默忽略，页面照常显示，不提示、不打扰。
+
+### 发版流程
+
+版本号三处必须一致，CI 会校验，不一致直接失败：
+
+1. 改 `ccsw/__init__.py` 的 `__version__`
+2. 提交
+3. 打 tag 并推送：
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+推 tag 后 `.github/workflows/release.yml` 会自动：校验版本号与 tag 一致 → 用 `ast` 检查 3.9–3.13 语法兼容 → 跑冒烟测试 → 打包 `ccswitch-widget-source.zip` → 发布 Release（自动生成变更说明）。
+
+包内只有源码与文档，**不含** `config.json`、`__pycache__`、`*.bmp`。
+
+### 关于 exe
+
+没做 PyInstaller 打包，这是有意的：项目零第三方依赖、源码仅 318K，打包成 exe 反而要 12–20MB、启动慢 1–2 秒、还容易被杀毒误报。源码包下载只要几秒，解压即用。
+
+> 若将来真做 exe，`config.py` 和 `winapi.py` 里用 `Path(__file__).parent.parent` 定位资源的方式会失效——`__file__` 指向临时解压目录，配置会写到错误位置。届时需改用 `sys.frozen` 判断。
 
 ---
 
