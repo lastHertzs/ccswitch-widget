@@ -1,8 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller 打包配置：单文件 exe，无控制台窗口。
 
-tray.ico 不打包：它由 winapi.make_tray_icon() 用纯 struct 现场生成，
-写进用户数据目录。所以 PyInstaller 只需要带 config.example.json 一个数据文件。
+两个数据文件：
+  config.example.json  首次启动照着它生成 user config
+  tray.ico             多尺寸应用图标（tools/make_icon.py 生成），
+                       运行时拷到 %APPDATA% 供 LoadImageW 读取
 
 构建：pyinstaller --clean --noconfirm ccswitch-widget.spec
 产物：dist/CCSwitchWidget.exe
@@ -20,6 +22,9 @@ a = Analysis(
     datas=[
         # 模板必须随包走，首次启动要照着它生成 config.json
         (str(ROOT / "config.example.json"), "."),
+        # 图标也必须在包内：冻结后 resource_dir() 指向 sys._MEIPASS，
+        # 那里没有仓库根目录，读不到项目里的 tray.ico
+        (str(ROOT / "tray.ico"), "."),
     ],
     hiddenimports=[],
     hookspath=[],
@@ -60,5 +65,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,          # 图标在 exe 属性里可有可无，托盘图标是代码画的
+    # exe 自身的图标：资源管理器、任务栏悬停、Alt+Tab 都用这一份
+    icon=str(ROOT / "tray.ico"),
 )

@@ -9,7 +9,6 @@
 
 import ctypes
 import os
-import struct
 from ctypes import wintypes
 from pathlib import Path
 
@@ -183,50 +182,29 @@ GWL_WNDPROC = -4
 
 
 def make_tray_icon():
-    """用纯 struct 生成 32x32 32bpp ICO：深色圆角卡片 + 顶部渐变 + 绿色状态点。"""
-    S = 32
-    row_bytes = ((S * 32 + 31) // 32) * 4  # AND mask 每行字节数
-    xor = bytearray()
-    and_mask = bytearray()
-    # 自下而上逐行（DIB 约定）
-    for yy in range(S - 1, -1, -1):
-        for xx in range(S):
-            b, g, r, a = 0, 0, 0, 0
-            # 圆角矩形：边距 2，圆角半径 6
-            in_card = (2 <= xx <= 29 and 2 <= yy <= 29)
-            if in_card:
-                cx = 8 if xx < 8 else (26 if xx > 26 else xx)
-                cy = 8 if yy < 8 else (26 if yy > 26 else yy)
-                if (xx - cx) ** 2 + (yy - cy) ** 2 <= 36:
-                    r, g, b = 0x15, 0x1B, 0x2B  # card
-                    a = 255
-                    # 顶部渐变线 y in 5..6
-                    if 5 <= yy <= 6 and 6 <= xx <= 25:
-                        k = (xx - 6) / 19
-                        r = int(0xFF * (1 - k) + 0x8C * k)
-                        g = int(0xD4 * (1 - k) + 0x9C * k)
-                        b = int(0x79 * (1 - k) + 0xFF * k)
-                    # 中心状态点
-                    if (xx - 16) ** 2 + (yy - 17) ** 2 <= 20:
-                        r, g, b = 0x3A, 0xC4, 0x9C
-                    a = 255
-            xor += bytes((b, g, r, a))
-        and_mask += bytes(row_bytes)
-    dib = struct.pack(
-        "<IiiHHIIiiII", 40, S, S * 2, 1, 32, 0,
-        len(xor) + len(and_mask), 0, 0, 0, 0,
-    ) + bytes(xor) + bytes(and_mask)
-    image = dib
-    entry = struct.pack("<BBBBHHII", S, S, 0, 0, 1, 32, len(image), 22)
-    data = struct.pack("<HHH", 0, 1, 1) + entry + image
+    """取托盘图标路径。
+
+    图标已由 tools/make_icon.py 预先生成成多尺寸 tray.ico（8 档，含 16/20/24
+    三档小尺寸）。早期这里是启动时用 struct 现场画一个 32x32 的方块，
+    但那样只能画出一个固定尺寸的方块，既不能随 DPI 切换档位，
+    也没法在 16px 任务栏里保住轮廓——图标必须在构建期逐尺寸调优。
+
+    运行时只负责把随包分发的只读资源拷到用户数据目录：
+    LoadImageW 需要文件路径，而 %APPDATA% 一定可写，
+    sys._MEIPASS 在 onefile 模式下退出即删，不能让系统去读那里。
+    """
+    src = resource_dir() / "tray.ico"
+    data = src.read_bytes()
+
     # 写用户数据目录而非程序目录：装到 Program Files 时后者不可写
     path = ensure_data_dir() / "tray.ico"
     try:
-        path.write_bytes(data)
+        # 内容没变就不重写，避免每次启动都碰磁盘、也避免杀毒反复扫描
+        if not path.exists() or path.read_bytes() != data:
+            path.write_bytes(data)
     except OSError:
         # 极端情况（磁盘满/只读）不该拖垮托盘，退回资源目录再试一次
-        path = resource_dir() / "tray.ico"
-        path.write_bytes(data)
+        path = src
     return str(path)
 
 
