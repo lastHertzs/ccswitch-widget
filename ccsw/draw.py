@@ -63,3 +63,8 @@ def menu_icon(c, x, y, kind, color):
         c.create_rectangle(x - 7, y + 3, x + 7, y + 6, outline=color, width=2)
         c.create_line(x, y + 1, x, y - 6, fill=color, width=2)
         c.create_polygon(x - 3, y - 2, x + 3, y - 2, x, y - 8, fill=color)
+    elif kind == "tag":
+        # 版本标签：左侧圆孔 + 右侧尖角，读作「吊牌」
+        c.create_polygon(x - 7, y - 6, x + 2, y - 6, x + 7, y, x + 2, y + 6,
+                         x - 7, y + 6, outline=color, fill="", width=2)
+        c.create_oval(x - 4, y - 2, x - 2, y + 1, outline=color, fill=color)

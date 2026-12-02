@@ -44,14 +44,17 @@ MENU_ITEM_H = 34
 MENU_HEADER_H = 26
 
 # 挂件右键 vs 托盘右键两套菜单项
+# 「版本」项在运行时按是否有新版动态替换文案（见 ui_menu.draw_menu）
 WIDGET_MENU = [
     dict(key="refresh", label="立即刷新", hint="R", icon="refresh"),
+    dict(key="version", label="版本", hint="V", icon="tag"),
     None,
     dict(key="minimize", label="隐藏到托盘", hint="X", icon="minimize"),
 ]
 TRAY_MENU = [
     dict(key="show", label="显示挂件", hint="S", icon="show"),
     dict(key="refresh", label="立即刷新", hint="R", icon="refresh"),
+    dict(key="version", label="版本", hint="V", icon="tag"),
     None,
     dict(key="quit", label="退出程序", hint="Q", icon="power", danger=True),
 ]

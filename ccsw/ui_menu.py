@@ -8,6 +8,7 @@ show_from_tray() / minimize_to_tray() / refresh() / toggle_topmost() /
 quit_app() / hide_popup() / hide_sort() / virtual_bounds() / draw()。
 """
 
+from . import __version__
 from .draw import menu_icon, mix_color, rounded_rect
 from .theme import (FONT, FONT_FAMILY, MENU_HEADER_H, MENU_ITEM_H, MENU_W,
                     MONO_FAMILY, TRAY_MENU, WIDGET_MENU)
@@ -20,6 +21,29 @@ class MenuMixin:
     @property
     def menu_items(self):
         return TRAY_MENU if self.menu_source == "tray" else WIDGET_MENU
+
+    def menu_label(self, item):
+        """「版本」项按运行时状态换文案：有新版时直接告诉用户版本号。"""
+        if item.get("key") != "version":
+            return item["label"]
+        latest, _err, checked = self.upd.state()
+        if self.upd.newer():
+            return f"新版本 {latest}"
+        return f"v{__version__}"
+
+    def menu_hint(self, item):
+        if item.get("key") == "version" and self.upd.newer():
+            return "↑"
+        return item["hint"]
+
+    def menu_item_color(self, item, hovered):
+        """有新版时给这一项上强调色，让它在菜单里能一眼看到。"""
+        t = self.theme
+        if item.get("danger"):
+            return t["error"]
+        if item.get("key") == "version" and self.upd.newer():
+            return t["cache"]
+        return t["text"] if hovered else t["muted"]
 
     def menu_height(self):
         return 10 + MENU_HEADER_H + sum(MENU_ITEM_H if item else 15 for item in self.menu_items) + 8
@@ -45,12 +69,12 @@ class MenuMixin:
             if hovered:
                 rounded_rect(c, 10, y + 1, MENU_W - 10, y + MENU_ITEM_H - 1, 8, t["hover"])
                 c.create_rectangle(10, y + 8, 13, y + MENU_ITEM_H - 8, fill=t["hit"], outline="")
-            color = t["error"] if item.get("danger") else (t["text"] if hovered else t["muted"])
+            color = self.menu_item_color(item, hovered)
             cy = y + MENU_ITEM_H / 2
             menu_icon(c, 26, cy, item["icon"], color)
-            c.create_text(42, cy, text=item["label"], anchor="w",
+            c.create_text(42, cy, text=self.menu_label(item), anchor="w",
                           font=(FONT_FAMILY, FONT["sm"], "bold" if hovered else "normal"), fill=color)
-            c.create_text(MENU_W - 18, cy, text=item["hint"], anchor="e",
+            c.create_text(MENU_W - 18, cy, text=self.menu_hint(item), anchor="e",
                           font=(MONO_FAMILY, FONT["xs"]), fill=t["faint"])
             self.menu_rects.append((y, y + MENU_ITEM_H, idx, item))
             y += MENU_ITEM_H
@@ -115,7 +139,7 @@ class MenuMixin:
             self.hide_menu()
             return
         actions = {"r": "refresh", "q": "quit",
-                   "x": "minimize", "s": "show"}
+                   "x": "minimize", "s": "show", "v": "version"}
         if key in actions:
             action = actions[key]
             self.hide_menu()
@@ -130,5 +154,7 @@ class MenuMixin:
             self.minimize_to_tray()
         elif key == "show":
             self.show_from_tray()
+        elif key == "version":
+            self.open_releases()
         elif key == "quit":
             self.quit_app()

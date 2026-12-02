@@ -8,12 +8,14 @@
 import ctypes
 import math
 import time
+import webbrowser
 from ctypes import wintypes
 from datetime import date, datetime
 
 import tkinter as tk
 from tkinter import font as tkfont
 
+from . import __version__
 from .config import load_config, resolve_db_path, save_config
 from .datasource import fetch_usage
 from .draw import menu_icon, mix_color, rounded_rect
@@ -27,6 +29,7 @@ from .theme import (DESIGN, DESIGN_W, FONT, FONT_FAMILY, MENU_W, NUM_FAMILY,
 from .ui_menu import MenuMixin
 from .ui_popup import PopupMixin
 from .ui_sort import SortMixin
+from .update import RELEASES_URL, UpdateChecker
 from .winapi import (WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
                      ScaledCanvas, TrayIcon, compute_scale, get_monitors)
 
@@ -43,6 +46,9 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         self.fx = RateCache()
         self.fx_rate, self.fx_kind = resolve_fx(self.cfg, self.fx)
         self._fx_poll = 0
+        # 版本检查：只在启动后查一次，结果留在内存里给菜单和页脚用
+        self.upd = UpdateChecker()
+        self._upd_poll = 0
         self.data = None
         self.error = None
         self.last_update = None
@@ -164,6 +170,8 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         self.refresh()
         # 汇率在界面出来后异步拉，不占启动时间
         self._init_fx()
+        # 版本检查再晚一点，避免和汇率抢带宽、也避开启动瞬间的忙碌期
+        self.root.after(2500, self._init_update)
         # 托盘图标在窗口映射后初始化，保证 hwnd 稳定
         self.root.after(120, self._init_tray)
         interval = max(3, int(self.cfg.get("refresh_seconds", 5))) * 1000
@@ -213,6 +221,37 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         if suffix:
             x += self.measure(rate_s, FONT["num_xs"]) + 3
             self.text(x, y, suffix, FONT["xxs"], t["faint"])
+
+    # ---------- 版本检查 ----------
+    def _init_update(self):
+        """启动后查一次有没有新版。查不到就静默，绝不打扰用户。"""
+        self.upd.check_async()
+        self.root.after(400, self._poll_update)
+
+    def _poll_update(self):
+        if not self.upd.checking:
+            if self.upd.checked:
+                self.apply_update()
+            return
+        self._upd_poll += 1
+        # 单请求 6s 超时，最多等 12 秒
+        if self._upd_poll < 30:
+            self.root.after(400, self._poll_update)
+
+    def apply_update(self):
+        """版本状态变化后重绘。只有真的发现新版才值得一提。"""
+        if self.upd.newer():
+            self.draw()
+            self._update_tray_tip()
+            if getattr(self, "menu_open", False):
+                self.draw_menu()
+
+    def open_releases(self):
+        """打开 Release 页面——只提示不自动替换：程序正在跑，替换自身文件不可靠。"""
+        try:
+            webbrowser.open(RELEASES_URL)
+        except Exception:
+            pass
 
     def _init_tray(self):
         """托盘不可用不应拖垮主界面，但要留下痕迹——静默吞异常曾让 NameError 隐身。"""
@@ -318,6 +357,11 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         close = self.close_rect()
         if close[0] <= dx <= close[2] and close[1] <= dy <= close[3]:
             self.minimize_to_tray()
+            return
+        # 页脚「新版本 …」命中：打开 Release 页，不启动拖拽
+        hit = self.footer_rect()
+        if hit and hit[0] <= dx <= hit[2] and hit[1] <= dy <= hit[3]:
+            self.open_releases()
             return
         self._drag_x = event.x_root - self.pos_x
         self._drag_y = event.y_root - self.pos_y
@@ -753,13 +797,48 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         self.footer(h)
 
     def footer(self, h):
+        """页脚：左侧版本号 + 刷新状态，右侧操作提示（有新版时变成更新入口）。"""
         t, c = self.theme, self.canvas
         W = DESIGN_W
         c.create_line(DESIGN["pad"], h - 44, W - DESIGN["pad"], h - 44, fill=t["divider"])
         interval = max(3, int(self.cfg.get("refresh_seconds", 5)))
-        self.text(DESIGN["pad"], h - 24, f"自动刷新 {interval}s  ·  更新于 {self.last_update or '--:--:--'}",
-                  FONT["xxs"], t["faint"])
-        self.text(W - DESIGN["pad"], h - 24, "图钉置顶  ·  拖动  ·  右键菜单", FONT["xxs"], t["faint"], anchor="e")
+
+        # 左段逐段拼接：版本号/秒数/时间走 DIN 数字字体，中文走界面字体，
+        # 中英混排交给同一字体会有字面回落，宽度对不齐
+        y = h - 24
+        x = DESIGN["pad"]
+        for s, mono in ((f"v{__version__}", True),
+                        ("  ·  ", False),
+                        ("自动刷新 ", False),
+                        (f"{interval}s", True),
+                        ("  ·  ", False),
+                        (self.last_update or "--:--:--", True)):
+            self.num_on(c, x, y, s, FONT["xxs"], t["faint"]) if mono else \
+                self.text(x, y, s, FONT["xxs"], t["faint"])
+            x += self.measure(s, FONT["xxs"], family=NUM_FAMILY if mono else FONT_FAMILY)
+
+        # 右段：常态是操作提示，发现新版则换成带版本号的更新入口
+        latest, _err, _checked = self.upd.state()
+        if self.upd.newer() and latest:
+            pre, post = "新版本 ", "  ·  点此更新"
+            w_pre = self.measure(pre, FONT["xxs"], family=FONT_FAMILY)
+            w_ver = self.measure(latest, FONT["xxs"])
+            w_post = self.measure(post, FONT["xxs"], family=FONT_FAMILY)
+            total = w_pre + w_ver + w_post
+            # 按总宽反推起点，保证整段贴住右边距，再从左往右逐段画
+            x = W - DESIGN["pad"] - total
+            self.text(x, y, pre, FONT["xxs"], t["cache"])
+            self.num_on(c, x + w_pre, y, latest, FONT["xxs"], t["cache"])
+            self.text(x + w_pre + w_ver, y, post, FONT["xxs"], t["cache"])
+            self._footer_hit = (x - 6, y - 11, W - DESIGN["pad"] + 4, y + 11)
+        else:
+            self.text(W - DESIGN["pad"], y, "图钉置顶  ·  拖动  ·  右键菜单",
+                      FONT["xxs"], t["faint"], anchor="e")
+            self._footer_hit = None
+
+    def footer_rect(self):
+        """「有新版本」那一段的命中区（design px）；没有新版时返回 None。"""
+        return getattr(self, "_footer_hit", None)
 
     def run(self):
         self.root.mainloop()
