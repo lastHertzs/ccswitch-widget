@@ -1,4 +1,9 @@
+# 预览截图（临时调试产物）
 *.bmp
+
+# 保留 README 引用的文档图
 *.png
+!docs/*.png
+
 __pycache__/
 *.py[cod]
