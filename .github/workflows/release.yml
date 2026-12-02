@@ -32,16 +32,17 @@ jobs:
             exit 1
           fi
 
-      # 项目声明支持 3.9+，实际只用标准库。用 ast 的 feature_version 逐个版本过语法，
-      # 比装多个解释器可靠——避免了「用了新语法却还在 README 写 3.9」。
+      # 脚本落成 UTF-8 文件再执行，不用 `python - <<'PY'`：
+      # Windows runner 上 `python -` 读 stdin 走本地代码页(cp1252)，中文会直接崩。
+      # 文件也必须写在工作目录下——python 的 sys.path[0] 是脚本所在目录，
+      # 写到 /tmp 就 import 不到 ccsw。
       - name: 多版本语法校验
         shell: bash
         run: |
-          python - <<'PY'
+          cat > .syntax_check.py <<'PY'
           import ast, pathlib, sys
 
-          # feature_version 必须传 int (minor)。传 (3, 9) 元组只有 3.13+ 才支持，
-          # runner 上是 3.12，会抛 TypeError——这里踩过一次。
+          # feature_version 传 int (minor)。元组形式只有 3.13+ 支持。
           targets = [9, 10, 11, 12, 13]
           files = [pathlib.Path("usage_widget.py")] + sorted(pathlib.Path("ccsw").glob("*.py"))
           bad = 0
@@ -53,19 +54,21 @@ jobs:
                   except SyntaxError as exc:
                       print(f"FAIL {path} @ 3.{minor}: {exc}")
                       bad = 1
-          print(f"{len(files)} 个文件 × {len(targets)} 个版本，", "全部通过" if not bad else "存在不兼容语法")
+          print(f"{len(files)} files x {len(targets)} versions:", "OK" if not bad else "INCOMPATIBLE")
           sys.exit(bad)
           PY
+          python .syntax_check.py
+          rm -f .syntax_check.py
           # 再让当前解释器真编译一遍，确保没有 ast 查不出的问题
           python -m py_compile usage_widget.py ccsw/*.py
 
       - name: 冒烟测试（不启动 GUI）
         shell: bash
         run: |
-          python - <<'PY'
+          cat > .smoke.py <<'PY'
           import ccsw
-          from ccsw import update, fx, config
-          assert ccsw.__version__, "版本号为空"
+          from ccsw import update, fx
+          assert ccsw.__version__, "empty version"
           assert update.parse_version("v1.2.3") == (1, 2, 3)
           assert update.is_newer("0.1.0", "v0.2.0") is True
           assert update.is_newer("0.2.0", "v0.2.0") is False
@@ -74,6 +77,8 @@ jobs:
           assert fx.is_manual(7.0) and not fx.is_manual(0) and not fx.is_manual("7")
           print("smoke OK", ccsw.__version__)
           PY
+          python .smoke.py
+          rm -f .smoke.py
 
       # 资产名必须固定：程序的「永远最新」链接依赖它
       #   releases/latest/download/ccswitch-widget-source.zip
