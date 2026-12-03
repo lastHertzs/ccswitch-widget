@@ -121,6 +121,8 @@ class Host:
     apply_update = _W.apply_update
     notify_tray = _W.notify_tray
     check_update_manual = _W.check_update_manual
+    # flash_upd_tip 用真实的：它自己会调 draw()，壳子里的 draw 只是计数
+    flash_upd_tip = _W.flash_upd_tip
 
     def __init__(self, upd=None, cfg=None):
         self.upd = upd or UpdateChecker()
@@ -129,6 +131,8 @@ class Host:
         self.tray = StubTray()
         self.upd_notified = None
         self.upd_probing = False
+        self.upd_tip = None
+        self.upd_tip_gen = 0
         self.upd_downloading = False
         self.upd_error = None
         self._upd_poll = 0
@@ -178,17 +182,16 @@ h2.apply_update(bubble=True)
 check("新版本号再弹 1 次", len(h2.tray.calls) == 2, h2.tray.calls)
 check("气泡标题含版本号", h2.tray.calls[-1][0] == "发现新版本 v9.9.10")
 
-# 3d 手动检查、已是最新：必须有回应
+# 3d 手动检查、已是最新：必须有回应，但**只写页脚，不弹系统通知**
 print("  -- 手动检查、已是最新")
 h3 = Host(fake_result(__version__))
 h3.upd._manual = True
 h3.upd_probing = True
 h3.apply_update(bubble=True)
-check("手动查最新弹了 1 条", len(h3.tray.calls) == 1, h3.tray.calls)
-check("标题是「已是最新版本」", h3.tray.calls[0][0] == "已是最新版本")
-check("文案含当前版本号", __version__ in h3.tray.calls[0][1])
+check("手动查最新不弹系统通知", len(h3.tray.calls) == 0, h3.tray.calls)
+check("改在页脚写一句 tip", h3.upd_tip == "已是最新版本", h3.upd_tip)
+check("tip 有对应重绘", h3.draw_calls >= 1, h3.draw_calls)
 check("probling 态已复位", h3.upd_probing is False)
-check("手动查最新也重绘（恢复页脚）", h3.draw_calls == 1)
 
 # 3e 手动检查、有新版本：即使之前已经提醒过也要回应
 print("  -- 手动检查、有新版本（已提醒过也要回应）")
@@ -274,7 +277,9 @@ try:
     for _ms, fn in list(h.root.pending):
         fn()
     check("查完退出检查中态", h.upd_probing is False)
+    # 这个用例是「发现了 v9.9.9」——有新版就该弹系统通知，用户得知道去装
     check("查完给出了结果气泡", len(h.tray.calls) == 1, h.tray.calls)
+    check("没有残留页脚 tip", h.upd_tip is None, h.upd_tip)
 
     # 已在查时重复点：不发新请求，但要接管这次在飞的请求并立刻给反馈。
     # 旧行为是直接 return（什么都不干），用户点完菜单毫无反应，
@@ -362,8 +367,60 @@ check("没有遗留 root.after 调进 WndProc 的写法",
       "self.root.after(" not in body, body.strip()[:200])
 
 
-# ---------- 8. 版本比较兜底 ----------
-print("[8] is_newer 边界")
+# ---------- 8. 页脚 tip 的生命周期 ----------
+print("[8] flash_upd_tip")
+h5 = Host(fake_result(__version__))
+h5.flash_upd_tip("已是最新版本")
+check("立刻写进 upd_tip", h5.upd_tip == "已是最新版本", h5.upd_tip)
+check("立刻重绘", h5.draw_calls == 1, h5.draw_calls)
+check("排了一个定时清理", len(h5.root.pending) == 1, h5.root.pending)
+
+# 定时器到点后自动消失
+for _ms, fn in list(h5.root.pending):
+    fn()
+check("到点自动消失", h5.upd_tip is None, h5.upd_tip)
+
+# 连点两次：第一次的定时器到点后不该把第二次的提示清掉
+h6 = Host(fake_result(__version__))
+h6.flash_upd_tip("第一次")
+first_timers = list(h6.root.pending)
+h6.flash_upd_tip("第二次")
+check("连点时后续覆盖前面的文案", h6.upd_tip == "第二次", h6.upd_tip)
+
+# 模拟第一次的定时器到点：世代号已变，应当什么都不做
+for _ms, fn in first_timers:
+    fn()
+check("旧定时器不会误清新提示", h6.upd_tip == "第二次", h6.upd_tip)
+
+# 第二次自己的定时器到点才真正清除
+for _ms, fn in list(h6.root.pending):
+    fn()
+check("自己的定时器到点才消失", h6.upd_tip is None, h6.upd_tip)
+
+# 退出流程中窗口已销毁，draw 会抛 TclError——清理回调必须吞掉再退出，
+# 否则 4 秒的定时器会变成一条没人处理的异常
+import tkinter as tk  # noqa: E402
+
+
+def dead_draw():
+    raise tk.TclError("application has been destroyed")
+
+
+h7 = Host(fake_result(__version__))
+h7.flash_upd_tip("x")
+_timers = list(h7.root.pending)
+_h7_ok = True
+try:
+    h7.draw = dead_draw
+    for _ms, fn in _timers:
+        fn()
+except Exception:
+    _h7_ok = False
+check("窗口已销毁时清理不抛异常", _h7_ok)
+
+
+# ---------- 9. 版本比较兜底 ----------
+print("[9] is_newer 边界")
 check("同版本不算新", is_newer("0.2.4", "v0.2.4") is False)
 check("补零对齐", is_newer("0.2", "v0.2.0") is False)
 check("位数多一位算新", is_newer("0.2.4", "v0.2.4.1") is True)

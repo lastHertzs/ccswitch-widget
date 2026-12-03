@@ -69,6 +69,11 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         # 手动检查是否正在进行：页脚据此临时显示「检查中…」。
         # 用它而不是气泡做即时反馈——气泡只留给结果，0.4 秒连弹两条太吵。
         self.upd_probing = False
+        # 一次性结果提示（「已是最新版本」这类），只在页脚闪几秒。
+        # 不进系统通知中心：那里只留给「发现新版本」这种需要用户动手的事，
+        # 每次点检查都往通知中心塞一条，很快就变成骚扰。
+        self.upd_tip = None
+        self.upd_tip_gen = 0
         # 更新下载状态：UI 线程读，下载线程写，只读几个标量不需要锁
         self.upd_downloading = False
         self.upd_progress = 0.0
@@ -330,11 +335,10 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         manual = self.upd.consume_manual()
         self.upd_probing = False
         if not self.upd.newer():
-            # 手动查过、结果是最新 -> 得回一句话，否则用户会以为点了没反应
+            # 手动查过、结果是最新 -> 得回一句话，否则用户会以为点了没反应。
+            # 但只写进页脚，不弹系统通知：这条信息不需要用户做任何事。
             if manual:
-                self.notify_tray("已是最新版本",
-                                 f"当前 v{__version__}，没有可更新内容。")
-                self.draw()
+                self.flash_upd_tip("已是最新版本")
             return
         latest, _err, _checked = self.upd.state()
         self.draw()
@@ -355,6 +359,32 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
             if bubble:
                 self.notify_tray(f"发现新版本 {latest}",
                                  "点击页脚「点此更新」即可下载安装。")
+
+    def flash_upd_tip(self, msg, seconds=4.0):
+        """在页脚右段临时显示一句话，几秒后自动消失。
+
+        「已是最新版本」这类结论不需要用户做任何事，塞进系统通知中心
+        只会让下次真有新版时被一并忽略。放页脚最合适：它本来就是
+        版本信息的常显位置，切换文案最自然。
+
+        用世代号防止连点：用户连按两次检查，第一次的 4 秒定时器
+        不该把第二次的提示提前清掉。
+        """
+        self.upd_tip = msg
+        self.upd_tip_gen += 1
+        gen = self.upd_tip_gen
+        self.draw()
+
+        def clear():
+            if gen != self.upd_tip_gen:
+                return          # 后来者已经接管，这次不作数
+            self.upd_tip = None
+            try:
+                self.draw()
+            except tk.TclError:
+                pass            # 窗口已销毁（退出流程中）
+
+        self.root.after(int(seconds * 1000), clear)
 
     def notify_tray(self, title, text):
         """走托盘气泡提示。托盘没建起来（极少数环境）就安静放弃。"""
@@ -1155,11 +1185,18 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
                                 W - DESIGN["pad"] + 4, y + 11)
         elif self.upd_probing:
             # 手动检查中：占住右段，告诉用户「正在查」。
-            # 这条必须排在「有新版本」之前——用户刚点完按钮，
-            # 屏幕上还是旧结论，会以为没生效。
+            # 这条必须排在 tip 和「有新版本」之前——用户刚点完按钮，
+            # 屏幕上还留着上一次的结论，会以为这次没生效。
             msg = "检查更新中…"
             self.text(W - DESIGN["pad"], y, msg, FONT["xxs"], t["muted"],
                       anchor="e")
+            self._footer_hit = None
+        elif self.upd_tip:
+            # 一次性结论（「已是最新版本」）：几秒后自己消失。
+            # 用 muted 而不是 cache/faint——它是"说给你听"的信息，
+            # 既不该抢主数据的注意力，也不该淡到看不见。
+            self.text(W - DESIGN["pad"], y, self.upd_tip, FONT["xxs"],
+                      t["muted"], anchor="e")
             self._footer_hit = None
         elif self.upd.newer() and latest:
             pre, post = "新版本 ", "  ·  点此更新"
