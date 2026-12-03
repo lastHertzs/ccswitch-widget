@@ -180,6 +180,17 @@ class UpdateChecker:
             self._manual = False
             return was
 
+    def mark_manual(self):
+        """把已在飞行中的那次检查认领为「手动」。
+
+        用户点菜单时恰好有一条后台请求在跑（启动检查、或 6 小时的周期
+        复查到点了）。这时不该再发一个请求，也不该让用户白等——
+        直接给这次在飞的请求打上手动标记，它回来时就会按手动口径回应。
+        """
+        with self._lock:
+            self._manual = True
+            return self._checking
+
     def newer(self):
         """当前是否落后于远端。没查过、查失败、版本一致都返回 False。"""
         latest, _err, checked = self.state()

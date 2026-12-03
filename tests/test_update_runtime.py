@@ -117,6 +117,7 @@ class Host:
     _schedule_update = _W._schedule_update
     _periodic_update = _W._periodic_update
     _poll_update = _W._poll_update
+    _start_poll = _W._start_poll
     apply_update = _W.apply_update
     notify_tray = _W.notify_tray
     check_update_manual = _W.check_update_manual
@@ -131,6 +132,7 @@ class Host:
         self.upd_downloading = False
         self.upd_error = None
         self._upd_poll = 0
+        self._poll_gen = 0
         self.draw_calls = 0
         self.menu_open = False
 
@@ -274,17 +276,94 @@ try:
     check("查完退出检查中态", h.upd_probing is False)
     check("查完给出了结果气泡", len(h.tray.calls) == 1, h.tray.calls)
 
-    # 已在查时重复点：不发新请求、不改状态
+    # 已在查时重复点：不发新请求，但要接管这次在飞的请求并立刻给反馈。
+    # 旧行为是直接 return（什么都不干），用户点完菜单毫无反应，
+    # 比按钮坏掉还难受——这正是本轮修掉的问题。
     h2 = Host(fake_result("v9.9.9"))
     h2.upd._checking = True
     h2.check_update_manual()
-    check("已在查时点按钮不动 probing", h2.upd_probing is False)
+    check("在飞时点击会认领为手动", h2.upd.consume_manual() is True)
+    check("在飞时点击立刻显示检查中", h2.upd_probing is True)
+    check("在飞时点击不重复发请求", h2.upd.checking is True)
 finally:
     UpdateChecker.check = orig
 
 
-# ---------- 7. 版本比较兜底 ----------
-print("[7] is_newer 边界")
+# ---------- 7. 托盘回调绝不可触碰 Tk（v0.2.5 崩溃回归）----------
+print("[7] 托盘回调的线程/栈边界")
+
+import inspect  # noqa: E402
+
+from ccsw.widget import UsageWidget  # noqa: E402
+
+
+class TrapRoot:
+    """任何 Tk 调用都会被记下来并抛错——用来证明回调里一个都没碰。"""
+
+    def __init__(self):
+        self.touched = []
+
+    def _trap(self, name):
+        def fn(*a, **k):
+            self.touched.append(name)
+            raise AssertionError(f"WndProc 回调里碰了 Tk: {name}")
+        return fn
+
+    def __getattr__(self, name):
+        # after / deiconify / withdraw / state / focus_force … 全部拦下
+        return self._trap(name)
+
+
+class TrayHost:
+    """只带托盘事件所需字段的壳子，on_tray_event 用真实实现。"""
+
+    on_tray_event = UsageWidget.on_tray_event
+    _drain_tray_events = UsageWidget._drain_tray_events
+    _handle_tray_event = UsageWidget._handle_tray_event
+
+    def __init__(self):
+        from collections import deque
+        self._tray_events = deque()
+        self.root = TrapRoot()
+        self.calls = []
+
+    # _handle_tray_event 的三个分支依赖这些，全部改成记录而不碰 Tk
+    def hide_popup(self): self.calls.append("hide_popup")
+    def hide_menu(self): self.calls.append("hide_menu")
+    def hide_sort(self): self.calls.append("hide_sort")
+    def show_menu(self, x, y): self.calls.append(("show_menu", x, y))
+    def show_from_tray(self): self.calls.append("show_from_tray")
+
+
+th = TrayHost()
+# 0x205 = WM_RBUTTONUP，0x402 = NIN_BALLOONSHOW
+th.on_tray_event(0x205)
+th.on_tray_event(0x402)
+check("on_tray_event 不碰任何 Tk 属性", th.root.touched == [], th.root.touched)
+check("on_tray_event 只入队不处理", len(th._tray_events) == 2 and th.calls == [],
+      (len(th._tray_events), th.calls))
+
+th._drain_tray_events()
+check("排空后队列清空", len(th._tray_events) == 0)
+check("右键被处理成开菜单", any(isinstance(c, tuple) and c[0] == "show_menu" for c in th.calls),
+      th.calls)
+check("气泡回送(0x402)不该弹菜单",
+      len([c for c in th.calls if isinstance(c, tuple)]) == 1, th.calls)
+
+# 静态兜底：源码里 on_tray_event 的函数体不得出现 self.root
+src = inspect.getsource(UsageWidget.on_tray_event)
+body = src.split('"""')[-1]          # 去掉 docstring，注释里提到 root.after 是解释，不算
+check("on_tray_event 函数体里没有 self.root", "self.root" not in body, body.strip()[:80])
+check("on_tray_event 函数体里没有 .after(", ".after(" not in body, body.strip()[:80])
+
+# 源码级：函数体（docstring 之外）不允许出现 root.after 调用。
+# docstring 里留着旧写法做解释，所以必须先剥掉文档字符串再查。
+check("没有遗留 root.after 调进 WndProc 的写法",
+      "self.root.after(" not in body, body.strip()[:200])
+
+
+# ---------- 8. 版本比较兜底 ----------
+print("[8] is_newer 边界")
 check("同版本不算新", is_newer("0.2.4", "v0.2.4") is False)
 check("补零对齐", is_newer("0.2", "v0.2.0") is False)
 check("位数多一位算新", is_newer("0.2.4", "v0.2.4.1") is True)

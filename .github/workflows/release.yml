@@ -99,6 +99,16 @@ jobs:
                  "update_check_minutes" in open("ccsw/widget.py", encoding="utf-8").read()
           assert "update_check_minutes" in open("config.example.json", encoding="utf-8").read()
 
+          # WndProc 回调里绝不能碰 Tk（v0.2.4 的 0xc0000409 / ucrtbase.dll 事故）
+          # 子类化的窗口过程里调 root.after 会把 Tcl 线程状态搞坏，
+          # 进程级 abort，Python 接不住。这里用源码断言卡死在 CI。
+          src = inspect.getsource(widget_mod.UsageWidget.on_tray_event)
+          body = src.split('"""')[-1]       # 剥掉 docstring：注释里提到旧写法属正常
+          assert "self.root" not in body, \
+              f"on_tray_event 里出现 self.root，会把 WndProc 拖进 Tk:\n{body}"
+          assert "_tray_events" in inspect.getsource(widget_mod.UsageWidget), \
+              "缺少托盘事件队列：托盘消息必须先在 deque 里排队，不能同步处理"
+
           print("smoke OK", ccsw.__version__)
           PY
           python .smoke.py

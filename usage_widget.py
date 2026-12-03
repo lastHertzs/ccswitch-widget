@@ -22,6 +22,7 @@ UI 采用「设计稿像素(design px) + 缩放层」体系：
   ccsw/widget.py      主类 UsageWidget
 """
 
+import faulthandler
 import sys
 import traceback
 
@@ -41,6 +42,38 @@ def _log_crash():
         pass
 
 
+def _enable_hard_crash_log():
+    """给「进程级硬崩溃」留证据，返回需要一直持有引用的文件对象。
+
+    为什么需要这个：Python 的 try/except 只能接住 Python 异常。
+    崩溃如果发生在 C 运行时层面（例如 0xc0000409 / FAST_FAIL_*），
+    进程是被 CRT 直接 __fastfail 掉的，栈 unwind 都不会走，
+    所有 except 分支和 atexit 都不会执行——用户看到的就是「突然消失」，
+    而 crash.log 里空空如也。我们刚刚就吃过这个亏：
+    托盘右键崩溃在两分钟内发生了两次，却一份栈都没拿到。
+
+    faulthandler 是解释器级别的信号/异常处理器，在这类情况下仍能把
+    Python 侧的栈写进文件，是唯一能指望的手段。它必须拿到一个
+    真实、长期打开的文件句柄（不能是会被 GC 的临时对象）。
+    """
+    try:
+        from ccsw.paths import ensure_data_dir
+        path = ensure_data_dir() / "crash.log"
+        # 超过 256KB 就轮转一次，避免常驻程序反复崩溃把日志撑爆
+        try:
+            if path.exists() and path.stat().st_size > 256 * 1024:
+                path.replace(path.with_suffix(".log.1"))
+        except OSError:
+            pass
+        f = open(path, "a", encoding="utf-8", buffering=1)
+        f.write("\n===== 进程启动 %s =====\n" % __import__("datetime").datetime.now())
+        faulthandler.enable(file=f, all_threads=True)
+        return f
+    except Exception:
+        # 日志能力失效不该阻止程序启动
+        return None
+
+
 def main():
     try:
         from ccsw.winapi import (
@@ -51,6 +84,9 @@ def main():
         if not acquire_single_instance():
             activate_existing_window()
             return 0
+
+        # 放在单实例判定之后：第二个实例不该去碰日志文件
+        _crash_log = _enable_hard_crash_log()   # noqa: F841  必须持有到进程结束
 
         from ccsw.widget import UsageWidget
         enable_dpi_awareness()   # 必须在 Tk() 之前

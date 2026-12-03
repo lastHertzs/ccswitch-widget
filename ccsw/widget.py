@@ -11,6 +11,7 @@ import random
 import threading
 import time
 import webbrowser
+from collections import deque
 from ctypes import wintypes
 from datetime import date, datetime
 
@@ -53,6 +54,15 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         # （挂件常驻数天，只在启动查一次等于永不复查）
         self.upd = UpdateChecker()
         self._upd_poll = 0
+        # 后台线程 -> UI 线程的唯一通道（见 post_ui）。deque.append 是原子的，
+        # 不需要锁；主线程用 _drain_ui_queue 定时排空。
+        self._ui_queue = deque()
+        # WndProc -> Tk 主线程的通道（见 on_tray_event）。托盘消息在子类化的
+        # 窗口过程里到达，那里碰任何 Tk API 都会崩，所以只 append 不处理。
+        self._tray_events = deque()
+        # 轮询链世代号：启动/周期/手动三条链可能叠在一起，旧链靠它自动作废，
+        # 否则手动点的结果会被另一条链抢先消费，页脚「检查中…」一闪就没
+        self._poll_gen = 0
         # 已经用气泡提醒过的版本号。同一版本只弹一次，否则每轮复查都弹，
         # 用户会把它当成骚扰直接关掉通知。
         self.upd_notified = None
@@ -190,6 +200,8 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         self._schedule_update()
         # 托盘图标在窗口映射后初始化，保证 hwnd 稳定
         self.root.after(120, self._init_tray)
+        # 后台线程的界面回调从这里开始被主循环消化（见 post_ui）
+        self.root.after(50, self._drain_ui_queue)
         interval = max(3, int(self.cfg.get("refresh_seconds", 5))) * 1000
         self.root.after(interval, self.tick)
 
@@ -241,9 +253,9 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
     # ---------- 版本检查 ----------
     def _init_update(self):
         """启动后查一次有没有新版。查不到就静默，绝不打扰用户。"""
-        self._upd_poll = 0
+        self._poll_gen += 1
         self.upd.check_async()
-        self.root.after(400, self._poll_update)
+        self._start_poll(bubble=False)
 
     def _schedule_update(self):
         """排下一次周期复查。
@@ -272,14 +284,27 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         若把排期放在查完之后，一次网络超时就会让整条链断掉。
         """
         self._schedule_update()
-        self._upd_poll = 0
+        self._poll_gen += 1
         self.upd.check_async()
-        self.root.after(400, lambda: self._poll_update(bubble=True))
+        self._start_poll(bubble=True)
 
-    def _poll_update(self, bubble=False):
-        """等检查结果。bubble=True 表示这是运行期（周期复查）发起的查询，
-        查出新版值得弹一次气泡；启动时那次不弹——页脚已经写着了，
-        每次开机都弹一遍就等于把开机自启变成弹窗广告。"""
+    def _start_poll(self, bubble):
+        """起一条轮询链，带世代号。
+
+        启动检查、周期复查、手动检查可能叠在一起（用户刚点完菜单，
+        6 小时的周期复查正好到点）。之前三条链各自 after，共享一个
+        _upd_poll 计数器，还会各自调 apply_update —— 结果是手动检查的
+        结果被另一条链抢先消费，页脚「检查更新中…」一闪就没。
+        用世代号让旧链自动作废，只留最新那条。
+        """
+        gen = self._poll_gen
+        self._upd_poll = 0
+        self.root.after(400, lambda: self._poll_update(gen, bubble))
+
+    def _poll_update(self, gen, bubble):
+        # 后来者已经接管，这条旧链安静退出
+        if gen != self._poll_gen:
+            return
         if not self.upd.checking:
             if self.upd.checked:
                 self.apply_update(bubble=bubble)
@@ -287,7 +312,7 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         self._upd_poll += 1
         # 单请求 6s 超时，最多等 12 秒
         if self._upd_poll < 30:
-            self.root.after(400, lambda: self._poll_update(bubble))
+            self.root.after(400, lambda: self._poll_update(gen, bubble))
         else:
             # 超时放弃：清掉手动标记与「检查中」态，否则下一次周期复查会
             # 莫名其妙弹一句「已是最新版本」，用户完全没点过任何东西
@@ -348,13 +373,20 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         用气泡做这个即时反馈太吵（0.4 秒后结果气泡就来了），
         页脚本来就是版本信息的常显位置，切换文案最自然。
         """
-        self._upd_poll = 0
         if self.upd.checking:
+            # 已有请求在飞（多半是启动或周期复查），直接接管它的结果：
+            # 打上手动标记，让它回来时按「用户主动查的」口径回应
+            self.upd.mark_manual()
+            self.upd_probing = True
+            self.draw()
+            self._poll_gen += 1
+            self._start_poll(bubble=True)
             return
         self.upd_probing = True
         self.draw()
+        self._poll_gen += 1
         self.upd.check_async(manual=True)
-        self.root.after(400, lambda: self._poll_update(bubble=True))
+        self._start_poll(bubble=True)
 
     def open_releases(self):
         """打开 Release 页面。更新链路失败时的兜底——用户还能手动下载。"""
@@ -364,10 +396,58 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
             pass
 
     # ---------- 自动更新 ----------
+    # ---------- 跨线程回调 ----------
+    def post_ui(self, fn):
+        """把 fn 交给 Tk 主线程执行。**后台线程只能通过这里碰界面。**
+
+        为什么不能直接 root.after：Tk 的 after 不是线程安全的。在工作线程里
+        调它，CPython 会在 Tcl 的线程边界上丢失线程状态，轻则事件错乱，
+        重则进程直接 abort——表现就是 0xc0000409 + ucrtbase.dll，
+        Python 的 except 完全接不住，连 crash.log 都不会有。
+        （这一版就是带着这个 bug 发出去的，用户点托盘右键两次崩两次。）
+
+        标准做法是让后台线程只往队列里塞，主线程用 after 轮询取。
+        往 deque 追加是原子的，不需要锁。
+        """
+        try:
+            self._ui_queue.append(fn)
+        except Exception:
+            pass
+
+    def _drain_ui_queue(self):
+        """主线程轮询：执行后台线程排进来的回调，顺带取走托盘消息。
+
+        尾巴上的重排放在 finally 里：这条链是托盘唯一的处理入口，
+        哪一次回调把异常漏出来（比如画到一半窗口被销毁），链一断
+        托盘就永久失灵——比崩溃更难查，因为程序看着还在跑。
+        """
+        try:
+            # 托盘消息和后台回调走同一个节奏。放在最前面：点击的响应
+            # 优先级高于"下载进度重绘"这类后台更新。
+            self._drain_tray_events()
+            for _ in range(64):    # 单轮上限，避免刷爆主循环把界面拖住
+                try:
+                    fn = self._ui_queue.popleft()
+                except IndexError:
+                    break
+                except Exception:
+                    break
+                try:
+                    fn()
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+        finally:
+            try:
+                self.root.after(50, self._drain_ui_queue)
+            except Exception:
+                # 窗口已销毁（退出流程中），没有下一轮了，正常
+                pass
+
     def start_update(self):
         """下载最新安装包并调起它。
 
-        整个链路在后台线程里跑，UI 只通过 after() 收进度——下载 15MB
+        整个链路在后台线程里跑，UI 只通过 post_ui() 收进度——下载 15MB
         在慢网下要几十秒，卡住主线程会让挂件假死，看起来像崩了。
         """
         if self.upd_downloading:
@@ -385,39 +465,28 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         def report(done, total):
             # 只有能拿到总长才有百分比；拿不到就画个"下载中"的动效位置
             self.upd_progress = (done / total) if total else 0.0
-            try:
-                self.root.after(0, self.draw)
-            except Exception:
-                pass
+            self.post_ui(self.draw)
+
+        def fail(msg):
+            self.upd_error = msg
+            self.upd_downloading = False
+            self.post_ui(self.draw)
 
         def work():
             try:
                 from .paths import ensure_data_dir
                 path = download_setup(latest, ensure_data_dir() / "updates", report)
             except Exception as exc:
-                self.upd_error = str(exc) or "下载失败"
-                self.upd_downloading = False
-                try:
-                    self.root.after(0, self.draw)
-                except Exception:
-                    pass
+                fail(str(exc) or "下载失败")
                 return
             # 下载成功：调起安装程序，然后立刻退出自己
             # 安装器要覆盖 exe，本进程不退出文件就被占用
             try:
                 launch_setup(path)
             except Exception as exc:
-                self.upd_error = f"无法启动安装程序：{exc}"
-                self.upd_downloading = False
-                try:
-                    self.root.after(0, self.draw)
-                except Exception:
-                    pass
+                fail(f"无法启动安装程序：{exc}")
                 return
-            try:
-                self.root.after(0, self.quit_app)
-            except Exception:
-                pass
+            self.post_ui(self.quit_app)
 
         threading.Thread(target=work, name="update-download", daemon=True).start()
 
@@ -594,7 +663,55 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
 
     # ---------- 托盘 / 窗口显隐 ----------
     def on_tray_event(self, code):
-        """托盘消息回调（运行于 Tk 主线程，经 after 调度）。"""
+        """托盘消息回调——运行在子类化的 WndProc 栈里，**一行 Tk 都不能碰**。
+
+        这里最初写的是 `self.root.after(0, lambda: self._handle_tray_event(code))`，
+        看着"已经延迟到主循环了"，实际上 `after()` 本身就是 Tk 调用：它要进 Tcl
+        解释器注册命令。而此刻 Tk 的窗口过程还在栈上、ctypes 回调刚用
+        PyGILState_Ensure 拿到 GIL，再往里钻 Tcl 就把线程状态搞坏了。
+
+        现场是用二分脚本夹出来的（`root.after` 是唯一变量）：
+
+            | 子类化 WndProc | 回调里调 root.after | 结果        |
+            | 否             | —                  | 正常 2/2    |
+            | 是             | 是                 | 崩溃 2/2    |
+            | 是             | 否（只 append）     | 正常 3/3    |
+
+        崩溃形态：`Fatal Python error: PyEval_RestoreThread: the function must be
+        called with the GIL held ... (the current Python thread state is NULL)`，
+        退出码 127；打包成 exe 后变成 0xc0000409 / ucrtbase.dll，Python 的
+        except 接不住，连 crash.log 都留不下。
+
+        所以这里只做一件事：把 code 丢进队列，主线程的 _drain_ui_queue 取走再干活。
+        deque.append 是原子的，不需要锁。
+
+        触发这条路径的不只是鼠标点击——Shell_NotifyIcon 弹气泡时会回送
+        NIN_BALLOONSHOW(0x402)，同样走 WndProc。这解释了为什么"发现新版本"
+        的气泡一弹，托盘就跟着崩。
+        """
+        try:
+            self._tray_events.append(code)
+        except Exception:
+            # 解释器正在退出时队列可能已经没了：托盘消息没有必须完成的义务
+            pass
+
+    def _drain_tray_events(self):
+        """主循环里取走托盘消息。和 _drain_ui_queue 同一节奏调用。"""
+        while True:
+            try:
+                code = self._tray_events.popleft()
+            except IndexError:
+                return
+            except Exception:
+                return
+            try:
+                self._handle_tray_event(code)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+
+    def _handle_tray_event(self, code):
+        """真正处理托盘点击，此时已完全脱离 WndProc 栈。"""
         if code == WM_RBUTTONUP:
             self.hide_popup()
             self.hide_sort()

@@ -403,9 +403,32 @@ widget  →  ui_*  →  draw / fmt  →  theme
 
 **零依赖画圆角。** Tk Canvas 没有原生圆角矩形，用「两矩形 + 四段圆弧 + 四条直边」拼出，避开了引入 PIL。
 
-**托盘用 ctypes 自实现。** 通过 `Shell_NotifyIconW` + 子类化 `WndProc` 收发托盘消息，`Shell_NotifyIconGetRect` 取图标屏幕矩形用于定位悬浮小窗。托盘图标不是外部资源文件，而是启动时用 `struct` 现场拼出的 32×32 ICO（`tray.ico` 是产物，删掉会自动重建）。因为托盘图标没有可靠的 hover 进出消息，用了 140 ms 轮询判断光标位置。
+**托盘用 ctypes 自实现。** 通过 `Shell_NotifyIconW` + 子类化 `WndProc` 收发托盘消息，`Shell_NotifyIconGetRect` 取图标屏幕矩形用于定位悬浮小窗。托盘图标由 `tools/make_icon.py` 在构建期逐尺寸调优成多档 `tray.ico`（随包分发，运行时拷到 `%APPDATA%` 供 `LoadImageW` 读取）。因为托盘图标没有可靠的 hover 进出消息，用了 140 ms 轮询判断光标位置。
+
+**WndProc 里一行 Tk 都不能碰（v0.2.4 事故）。** 子类化的窗口过程里只做一件事：把消息码 `append` 进 `deque`，主线程的 `_drain_ui_queue` 再取走处理。这条规则看起来多余——`root.after(0, ...)` 不也是"延迟到主循环"吗？不是。`after()` 本身就是一次 Tcl 调用，而此刻 Tk 自己的窗口过程还在栈上，再往里钻就会破坏 Tcl 的线程状态。表现是：
+
+```
+Fatal Python error: PyEval_RestoreThread: the function must be called with
+the GIL held ... (the current Python thread state is NULL)
+```
+
+退出码 127；打包成 exe 后变成 `0xc0000409` + `ucrtbase.dll`，Python 的 `except` 完全接不住，连 `crash.log` 都留不下。用户看到的就是一个写着 `ucrtbase.dll` 的错误框，然后程序消失。
+
+定位靠的是控制变量，因为"感觉像什么"全是错的：
+
+| 子类化 WndProc | 回调里调 `root.after` | 结果 |
+|---|---|---|
+| 否 | — | 正常 |
+| 是 | 是 | **崩** |
+| 是 | 否（只 `append`） | 正常 |
+
+顺带一个容易误判的点：`Shell_NotifyIcon` 弹气泡时会回送 `NIN_BALLOONSHOW (0x402)`，同样走 WndProc。所以"发现新版本"的气泡一弹，托盘就跟着崩——看起来像气泡的锅，其实是所有托盘消息共同的锅。
+
+`tests/test_update_runtime.py` 第 7 节把这条规则做成了断言：用会抛错的假 `root` 调 `on_tray_event`，只要碰任何 Tk 属性就失败。
 
 **动画用代次令牌防串帧。** 每次刷新 `anim_gen += 1`，补间回调发现代次变化即放弃，避免快速刷新时多个动画同时改同一批数字。
+
+**后台线程只往队列塞，主线程用 `after` 取（`post_ui`）。** 同理，Tk 的 `after` 不是线程安全的，工作线程里调它会在 Tcl 线程边界丢线程状态。下载进度、版本检查结果一律走 `post_ui()` → `deque` → `_drain_ui_queue()`。
 
 ---
 
@@ -469,6 +492,15 @@ ScaledCanvas / get_monitors / TrayIcon
 **装完双击没反应，第二次点才出来**
 
 不会。程序是单实例的，第二次双击只是把已有窗口提到最前。如果第一次真的没起来，查 `crash.log`。
+
+**弹出「ucrtbase.dll」错误框，程序随即消失**
+
+这是 v0.2.4 的 bug，v0.2.5 已修。不是缺运行库，也不是杀毒误杀——`ucrtbase.dll` 只是进程被 `abort()` 时 CRT 的落点，真正原因见「设计要点」里的 WndProc 一节。判断方法：
+
+- 事件查看器 → Windows 日志 → 应用程序，找来源 `Application Error`，异常代码 `0xc0000409`、出错模块 `ucrtbase.dll`。
+- 这个形态**不会**留下 `crash.log`，因为 `__fastfail` 是进程级终止，Python 捕获不到。
+
+升级到 v0.2.5 即可。如果已经在 v0.2.5 还遇到同样的框，那说明是另一回事，请带上事件查看器里的「错误偏移」提 issue。
 
 **Windows 提示「已保护你的电脑」**
 
