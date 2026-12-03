@@ -1,6 +1,73 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""画布原语：圆角矩形、颜色混合、线性图标。纯绘制，不持有状态。"""
+"""画布原语：圆角矩形、颜色混合、线性图标、推针。纯绘制，不持有状态。"""
+
+import math
+
+# ===== 图钉（推针）几何 =====
+# 局部坐标：针尖朝下（+y），整体 span 20（y -10..10）、宽 14。
+# 这组点就是 Material Icons「push_pin」24dp 原始路径按 (x-12, y-12) 归一化、
+# 把贝塞尔圆角折成直线段的结果——也就是 Chrome 的「固定标签页」、
+# Google Keep、Edge 等一大批软件在用的同一枚图钉。
+#
+# 关键比例（前面几版全栽在这里，务必别再改）：
+#   帽   y -10..-8   高仅 2，宽 12   ← 帽是一条「扁横条」，不是球
+#   身   y  -8..-3   宽 8
+#   喇叭 y  -3..0    由 8 外扩到 14  ← 这一圈比帽更宽，才是图钉的识别特征
+#   裙边 y   0..2    宽 14
+#   针   y   2..10   宽 2
+#
+# 三版失败史：① 空心环 + 竖杆 + 底横杠 → 读成奖杯；② 圆头 + 短粗针 → 读成温度计；
+# ③ 帽做太高（占 1/3 高度）→ 读成气球 / 水滴。共同病根是帽太厚、法兰不突出。
+PIN_TILT = 45.0          # 倾斜角；与 Chrome 固定标签页、Keep 一致，正着放像温度计
+PIN_SHAPE = (
+    (4.00, -3.00), (4.00, -8.00), (5.00, -8.00), (6.00, -9.00), (5.00, -10.00),
+    (-5.00, -10.00), (-6.00, -9.00), (-5.00, -8.00), (-4.00, -8.00), (-4.00, -3.00),
+    (-7.00, 0.00), (-7.00, 2.00), (-1.03, 2.00), (-1.03, 9.00), (-0.03, 10.00),
+    (0.97, 9.00), (0.97, 2.00), (7.00, 2.00), (7.00, 0.00),
+)
+PIN_SPAN = 20.0          # 局部总高：10.0 - (-10.0)
+PIN_WIDTH = 14.0         # 最宽处（法兰/裙边）
+
+# 描边专用路径：把针从 2.0 加粗到 3.4、针尖略微加长，其余不动。
+# 原因是 21px 下针只有 2.1px 宽，2px 描边的左右两条边线会叠在一起，
+# 看起来像一根实心粗棍，空心语义就丢了。实测（docs/_tmp_pin_twostate.png）
+# 胖化后 1:1 下仍能看出是空心轮廓，且形状识别度没有下降。
+PIN_SHAPE_OUTLINE = (
+    (4.00, -3.00), (4.00, -8.00), (5.00, -8.00), (6.00, -9.00), (5.00, -10.00),
+    (-5.00, -10.00), (-6.00, -9.00), (-5.00, -8.00), (-4.00, -8.00), (-4.00, -3.00),
+    (-7.00, 0.00), (-7.00, 2.00), (-1.70, 2.00), (-1.70, 8.60), (-0.50, 10.00),
+    (0.90, 8.60), (0.90, 2.00), (7.00, 2.00), (7.00, 0.00),
+)
+
+
+def pin_points(cx, cy, size, tilt=PIN_TILT, outline_path=False):
+    """把图钉轮廓缩放、旋转、平移到 (cx, cy)，返回展平的坐标列表。
+
+    Tk Canvas 不能旋转图元，角度只能自己算。size 是**局部高度**（未旋转时
+    从帽顶到针尖），旋转 45° 后包围盒约 0.89×size。旋转后形状关于中心并不
+    对称（针在右下、帽在左上），所以最后按包围盒回正——否则视觉重心会偏离
+    命中区中心，30px 的点击区看起来像偏了一角。
+
+    outline_path=True 换用加粗针的版本，供空心描边绘制；实心填充用默认路径。
+    """
+    shape = PIN_SHAPE_OUTLINE if outline_path else PIN_SHAPE
+    k = size / PIN_SPAN
+    rad = math.radians(tilt)
+    cos_t, sin_t = math.cos(rad), math.sin(rad)
+    raw = []
+    for lx, ly in shape:
+        x, y = lx * k, ly * k
+        raw.append((x * cos_t - y * sin_t, x * sin_t + y * cos_t))
+    xs = [p[0] for p in raw]
+    ys = [p[1] for p in raw]
+    ox = cx - (min(xs) + max(xs)) / 2
+    oy = cy - (min(ys) + max(ys)) / 2
+    out = []
+    for x, y in raw:
+        out.append(x + ox)
+        out.append(y + oy)
+    return out
 
 
 def rounded_rect(c, x1, y1, x2, y2, r, fill, outline=None, width=1):
@@ -46,12 +113,9 @@ def menu_icon(c, x, y, kind, color):
                      style="arc", outline=color, width=2)
         c.create_polygon(x + 3, y - 9, x + 9, y - 7, x + 7, y - 1, fill=color)
     elif kind == "pin":
-        # 与 widget.py 头部图钉同一套画法：圆头 + 收尖的针，没有底座横杠。
-        # 旧版那三笔（空心环 / 竖杆 / 底横）在 12px 里读成奖杯，别再复用。
-        # 菜单项自带选中态，这里不画右上角的状态点。
-        c.create_oval(x - 3, y - 6.5, x + 3, y - 0.5, outline=color, width=2)
-        c.create_polygon(x - 1.2, y - 1, x + 1.2, y - 1, x, y + 6,
-                         fill="", outline=color, width=2)
+        # 与头部图钉同一套几何（draw.pin_points），菜单里缩到 14px。
+        # 菜单项自带 hover 高亮，这里不区分置顶状态。
+        c.create_polygon(*pin_points(x, y, 14.0), fill=color, outline=color, width=1)
     elif kind == "power":
         c.create_arc(x - 6, y - 6, x + 6, y + 6, start=315, extent=270,
                      style="arc", outline=color, width=2)
@@ -66,8 +130,3 @@ def menu_icon(c, x, y, kind, color):
         c.create_rectangle(x - 7, y + 3, x + 7, y + 6, outline=color, width=2)
         c.create_line(x, y + 1, x, y - 6, fill=color, width=2)
         c.create_polygon(x - 3, y - 2, x + 3, y - 2, x, y - 8, fill=color)
-    elif kind == "tag":
-        # 版本标签：左侧圆孔 + 右侧尖角，读作「吊牌」
-        c.create_polygon(x - 7, y - 6, x + 2, y - 6, x + 7, y, x + 2, y + 6,
-                         x - 7, y + 6, outline=color, fill="", width=2)
-        c.create_oval(x - 4, y - 2, x - 2, y + 1, outline=color, fill=color)

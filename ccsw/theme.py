@@ -37,24 +37,26 @@ MONO_FAMILY = "Cascadia Mono"
 
 # ===== 挂件主面板布局 =====
 SECTION_TITLE_Y = 313      # 「模型明细」标题基线；排序按钮以此为中心对齐
+PIN_SIZE = 18.0            # 头部图钉局部高度（design px）；旋转后包围盒约 15.9px，
+                           # 略大于 × 的 11px —— 图钉有帽檐和针尖，视觉上该比 × 大一点，
+                           # 但 21px（包围盒 18.6）会压过头，看起来笨重
 
 # ===== 右键菜单（design px）=====
 MENU_W = 200
 MENU_ITEM_H = 34
 MENU_HEADER_H = 26
 
-# 挂件右键 vs 托盘右键两套菜单项
-# 「版本」项在运行时按是否有新版动态替换文案（见 ui_menu.draw_menu）
+# 挂件右键 vs 托盘右键两套菜单项。
+# 不放假版本号项：版本号在面板页脚常显，菜单里再列一条只会让这个短菜单变长，
+# 而「有新版」的入口已经在页脚右侧，菜单里重复一遍并不增加可发现性。
 WIDGET_MENU = [
     dict(key="refresh", label="立即刷新", hint="R", icon="refresh"),
-    dict(key="version", label="版本", hint="V", icon="tag"),
     None,
     dict(key="minimize", label="隐藏到托盘", hint="X", icon="minimize"),
 ]
 TRAY_MENU = [
     dict(key="show", label="显示挂件", hint="S", icon="show"),
     dict(key="refresh", label="立即刷新", hint="R", icon="refresh"),
-    dict(key="version", label="版本", hint="V", icon="tag"),
     None,
     dict(key="quit", label="退出程序", hint="Q", icon="power", danger=True),
 ]

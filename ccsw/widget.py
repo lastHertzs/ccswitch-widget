@@ -19,12 +19,12 @@ from tkinter import font as tkfont
 from . import __version__
 from .config import load_config, resolve_db_path, save_config
 from .datasource import fetch_usage
-from .draw import menu_icon, mix_color, rounded_rect
+from .draw import PIN_TILT, menu_icon, mix_color, pin_points, rounded_rect
 from .fmt import (blend_snapshot, ease_out_cubic, fmt_money, fmt_tokens, lerp,
                   snapshot_values)
 from .fx import RateCache, resolve as resolve_fx, should_fetch
 from .theme import (DESIGN, DESIGN_W, FONT, FONT_FAMILY, MENU_W, NUM_FAMILY,
-                    NUM_FAMILY_LIGHT, NUM_SEMI, POPUP_H, POPUP_W,
+                    NUM_FAMILY_LIGHT, NUM_SEMI, PIN_SIZE, POPUP_H, POPUP_W,
                     SECTION_TITLE_Y, SORT_H, SORT_OPTION_H, SORT_OPTIONS,
                     SORT_PREFIX, TRANSPARENT, pick_theme)
 from .ui_menu import MenuMixin
@@ -671,10 +671,17 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
     def draw_pin_button(self):
         """头部图钉按钮：切换置顶。
 
-        旧画法「空心环 + 竖杆 + 底座横杠」读起来是奖杯，加上 18px 发光圆底
-        让一个次要控件成了头部最重的一块。现在改成与 × 同款的 2px 线性图钉：
-        圆头 + 收尖的针，没有底座；状态由右上角圆点的「有 / 无」表达，
-        不靠明度，也因此不再动用 accent 金色（金色只留给主数据 $ 金额）。
+        造型是 Material「push_pin」原路径（Chrome 固定标签页、Google Keep 用的
+        同一枚），45° 斜置。前三版分别被读成奖杯、温度计、气球，根因都是帽太厚
+        且法兰没比帽宽——细节见 draw.PIN_SHAPE 上方注释。
+
+        状态用**实心 / 空心**表达，这是所有 pin 图标的通用惯例
+        （Material 的 push_pin 与 push_pin_outlined 就是这一对）：
+            已置顶 = 实心 cache 青绿（与 LIVE 同色，构成「信号」组）
+            未置顶 = 空心 muted 灰蓝
+        比「亮 / 暗」可靠：不依赖用户记住映射，也不靠明度差——实测 cache 与
+        muted 的亮度几乎相同（0.428 vs 0.384），只改颜色两态辨识度不够。
+        空心态换用加粗针的路径，否则 2px 描边会把 2.1px 的细针叠成实心。
         """
         c, t = self.canvas, self.theme
         pinned = bool(self.cfg.get("always_on_top", True))
@@ -682,15 +689,14 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         pcx, pcy = (px1 + px2) / 2, (py1 + py2) / 2
         if self._pin_hover:
             rounded_rect(c, px1, py1, px2, py2, 8, t["hover"])
-        pin_color = t["text"] if self._pin_hover else t["faint"]
-        c.create_oval(pcx - 3.4, pcy - 7.9, pcx + 3.4, pcy - 1.1,
-                      outline=pin_color, width=2)
-        c.create_polygon(pcx - 1.3, pcy - 1.5, pcx + 1.3, pcy - 1.5,
-                         pcx, pcy + 6, fill="", outline=pin_color, width=2)
         if pinned:
-            # 与 LIVE 同为 cache 青绿：头部右侧的「信号」自成一组
-            c.create_oval(pcx + 3.7, pcy - 10.3, pcx + 9.3, pcy - 4.7,
-                          fill=t["cache"], outline="")
+            fill = mix_color(t["cache"], t["text"], 0.26) if self._pin_hover else t["cache"]
+            c.create_polygon(*pin_points(pcx, pcy, PIN_SIZE, PIN_TILT),
+                             fill=fill, outline=fill, width=1)
+        else:
+            edge = t["text"] if self._pin_hover else t["muted"]
+            c.create_polygon(*pin_points(pcx, pcy, PIN_SIZE, PIN_TILT, outline_path=True),
+                             fill="", outline=edge, width=2)
 
     def draw_sort_button(self):
         """「模型明细」右侧的排序下拉：可点区域 + 当前排序 + 下拉箭头。

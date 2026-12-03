@@ -8,8 +8,7 @@ show_from_tray() / minimize_to_tray() / refresh() / toggle_topmost() /
 quit_app() / hide_popup() / hide_sort() / virtual_bounds() / draw()。
 """
 
-from . import __version__
-from .draw import menu_icon, mix_color, rounded_rect
+from .draw import menu_icon, rounded_rect
 from .theme import (FONT, FONT_FAMILY, MENU_HEADER_H, MENU_ITEM_H, MENU_W,
                     MONO_FAMILY, TRAY_MENU, WIDGET_MENU)
 
@@ -23,26 +22,15 @@ class MenuMixin:
         return TRAY_MENU if self.menu_source == "tray" else WIDGET_MENU
 
     def menu_label(self, item):
-        """「版本」项按运行时状态换文案：有新版时直接告诉用户版本号。"""
-        if item.get("key") != "version":
-            return item["label"]
-        latest, _err, checked = self.upd.state()
-        if self.upd.newer():
-            return f"新版本 {latest}"
-        return f"v{__version__}"
+        return item["label"]
 
     def menu_hint(self, item):
-        if item.get("key") == "version" and self.upd.newer():
-            return "↑"
         return item["hint"]
 
     def menu_item_color(self, item, hovered):
-        """有新版时给这一项上强调色，让它在菜单里能一眼看到。"""
         t = self.theme
         if item.get("danger"):
             return t["error"]
-        if item.get("key") == "version" and self.upd.newer():
-            return t["cache"]
         return t["text"] if hovered else t["muted"]
 
     def menu_height(self):
@@ -139,7 +127,7 @@ class MenuMixin:
             self.hide_menu()
             return
         actions = {"r": "refresh", "q": "quit",
-                   "x": "minimize", "s": "show", "v": "version"}
+                   "x": "minimize", "s": "show"}
         if key in actions:
             action = actions[key]
             self.hide_menu()
@@ -154,11 +142,5 @@ class MenuMixin:
             self.minimize_to_tray()
         elif key == "show":
             self.show_from_tray()
-        elif key == "version":
-            # 有新版就直接走下载安装，没有则打开 Release 页看更新记录
-            if self.upd.newer():
-                self.start_update()
-            else:
-                self.open_releases()
         elif key == "quit":
             self.quit_app()
