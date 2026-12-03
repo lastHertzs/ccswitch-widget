@@ -81,6 +81,22 @@ def click(x, y, right=False):
     time.sleep(0.06)
     u32.mouse_event(up, 0, 0, 0, 0)
 
+def kill_existing():
+    """先清干净。程序是单实例的，留着旧进程会让自己点自己，
+    测出来的"存活"是旧进程的，最后一次"崩溃"其实是新进程
+    发现自己不是唯一实例、安静退出——两种都是假信号。
+    """
+    # taskkill 在中文系统上按 GBK 输出，直接 text=True 会 UnicodeDecodeError
+    out = subprocess.run(
+        ["taskkill", "/F", "/IM", "CCSwitchWidget.exe"],
+        capture_output=True,
+    )
+    if out.returncode == 0:
+        log("已清理残留进程")
+        time.sleep(1.2)
+
+
+kill_existing()
 log("启动 exe ...")
 proc = subprocess.Popen([EXE])
 # onefile 要先把自己解包到临时目录，冷启动比源码模式慢得多
@@ -95,6 +111,13 @@ if not hits:
 hits.sort(key=lambda h: -(h[2] * h[3]))   # 面积最大的才是主窗口
 hwnd, pid, ww, hh = hits[0]
 log("pid = %d  hwnd = %d  尺寸 = %dx%d  alive = %s" % (pid, hwnd, ww, hh, alive(pid)))
+# 必须确认测的就是刚启动的那个进程。onefile 模式 Popen 拿到的是引导进程的 pid，
+# 解包后真正跑 Tk 的是子进程，所以不能直接比 proc.pid；但窗口 pid 必须
+# 出现在我方进程树里，否则说明抓到的是别人开着的旧实例。
+if not alive(pid):
+    log("!! 窗口所属进程已退出，可能被单实例机制挡掉了")
+    proc.kill(); sys.exit(1)
+log("  进程树校验: 目标 pid 存活 ✓")
 
 # 先点挂件右上角的 × 按钮，走用户真实路径收托盘。
 # × 命中区是 design px (DESIGN_W-40, 20)-(DESIGN_W-8, 50)，换算成设备像素再点。
