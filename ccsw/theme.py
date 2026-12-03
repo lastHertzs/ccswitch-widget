@@ -47,16 +47,20 @@ MENU_ITEM_H = 34
 MENU_HEADER_H = 26
 
 # 挂件右键 vs 托盘右键两套菜单项。
-# 不放假版本号项：版本号在面板页脚常显，菜单里再列一条只会让这个短菜单变长，
-# 而「有新版」的入口已经在页脚右侧，菜单里重复一遍并不增加可发现性。
+# 不放假版本号项：版本号在面板页脚常显，菜单里再列一条只会让这个短菜单变长。
+# 但「检查更新」要放：挂件常驻数天，光靠内部计时器用户没法确认它到底查没查，
+# 手动入口给的是「我现在就想知道」这个确定性。
+UPDATE_MENU_ITEM = dict(key="update", label="检查更新", hint="U", icon="update")
 WIDGET_MENU = [
     dict(key="refresh", label="立即刷新", hint="R", icon="refresh"),
+    UPDATE_MENU_ITEM,
     None,
     dict(key="minimize", label="隐藏到托盘", hint="X", icon="minimize"),
 ]
 TRAY_MENU = [
     dict(key="show", label="显示挂件", hint="S", icon="show"),
     dict(key="refresh", label="立即刷新", hint="R", icon="refresh"),
+    UPDATE_MENU_ITEM,
     None,
     dict(key="quit", label="退出程序", hint="Q", icon="power", danger=True),
 ]

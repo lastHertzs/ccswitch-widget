@@ -116,6 +116,12 @@ def menu_icon(c, x, y, kind, color):
         # 与头部图钉同一套几何（draw.pin_points），菜单里缩到 14px。
         # 菜单项自带 hover 高亮，这里不区分置顶状态。
         c.create_polygon(*pin_points(x, y, 14.0), fill=color, outline=color, width=1)
+    elif kind == "update":
+        # 放大镜 = 检查。两个更直觉的选择都试过并否掉了：
+        # 环形箭头和上面的「立即刷新」几乎一样，向下箭头加底托又和
+        # 「隐藏到托盘」的箭头撞车。12px 下只能靠形状差异区分，不能靠语义猜。
+        c.create_oval(x - 6, y - 7, x + 2, y + 1, outline=color, width=2)
+        c.create_line(x + 2, y + 1, x + 7, y + 6, fill=color, width=2)
     elif kind == "power":
         c.create_arc(x - 6, y - 6, x + 6, y + 6, start=315, extent=270,
                      style="arc", outline=color, width=2)

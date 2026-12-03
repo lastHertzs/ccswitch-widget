@@ -77,6 +77,28 @@ jobs:
           assert fx.is_manual(7.0) and not fx.is_manual(0) and not fx.is_manual("7")
           # 更新链路的关键常量：资产名一旦带版本号，latest/download 就永久失效
           assert update.LATEST_SETUP.endswith("/CCSwitchWidget-setup.exe"), update.LATEST_SETUP
+
+          # 运行期复查 / 手动入口的关键状态机：这两条一旦退化，
+          # 「常驻不重启也能拉更新」这个功能就悄悄没了，且不会有任何报错
+          from ccsw.theme import TRAY_MENU, WIDGET_MENU
+          for menu in (WIDGET_MENU, TRAY_MENU):
+              keys = [m["key"] for m in menu if m]
+              assert "update" in keys, f"菜单缺少检查更新入口: {keys}"
+              hints = [m["hint"] for m in menu if m]
+              assert len(hints) == len(set(hints)), f"快捷键重复: {hints}"
+
+          c = update.UpdateChecker()
+          assert c.consume_manual() is False
+          c._manual = True
+          assert c.consume_manual() is True and c.consume_manual() is False
+
+          # 6 小时间隔得能从配置里取到，且 0 表示关闭
+          import inspect
+          from ccsw import widget as widget_mod
+          assert "update_check_minutes" in inspect.getsource(widget_mod.UsageWidget) or \
+                 "update_check_minutes" in open("ccsw/widget.py", encoding="utf-8").read()
+          assert "update_check_minutes" in open("config.example.json", encoding="utf-8").read()
+
           print("smoke OK", ccsw.__version__)
           PY
           python .smoke.py

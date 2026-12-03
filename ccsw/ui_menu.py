@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""自绘右键菜单：挂件右键 / 托盘右键两套菜单项，键盘 R/S/X/Q 快捷操作。
+"""自绘右键菜单：挂件右键 / 托盘右键两套菜单项，键盘 R/U/S/X/Q 快捷操作。
 
 依赖主类属性：cfg / theme / scale / menu_win / menu_canvas / menu_open /
 menu_hover / menu_rects / menu_source / pos_x / pos_y / tray，以及
-show_from_tray() / minimize_to_tray() / refresh() / toggle_topmost() /
-quit_app() / hide_popup() / hide_sort() / virtual_bounds() / draw()。
+show_from_tray() / minimize_to_tray() / refresh() / check_update_manual() /
+toggle_topmost() / quit_app() / hide_popup() / hide_sort() /
+virtual_bounds() / draw()。
 """
 
 from .draw import menu_icon, rounded_rect
@@ -126,7 +127,7 @@ class MenuMixin:
         if key == "escape":
             self.hide_menu()
             return
-        actions = {"r": "refresh", "q": "quit",
+        actions = {"r": "refresh", "u": "update", "q": "quit",
                    "x": "minimize", "s": "show"}
         if key in actions:
             action = actions[key]
@@ -136,6 +137,8 @@ class MenuMixin:
     def run_menu_action(self, key):
         if key == "refresh":
             self.refresh()
+        elif key == "update":
+            self.check_update_manual()
         elif key == "topmost":
             self.toggle_topmost()
         elif key == "minimize":

@@ -11,6 +11,7 @@
   "max_models": 3,
   "sort_by": "cost",
   "theme": "dark",
+  "update_check_minutes": 360,
   "monitor": 0,
   "x": null,
   "y": null

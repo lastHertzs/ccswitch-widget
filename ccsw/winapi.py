@@ -177,6 +177,8 @@ def activate_existing_window(title="CC Switch 今日用量"):
 # ===== 系统托盘（Shell_NotifyIcon，无第三方依赖）=====
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
 NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 0x1, 0x2, 0x4, 0x10
+# 气泡图标：只是换气泡左上角那个小图标，没有声音差异
+NIIF_INFO, NIIF_WARNING, NIIF_ERROR = 0x1, 0x2, 0x3
 WM_USER = 0x0400
 TRAY_CALLBACK = WM_USER + 20
 WM_LBUTTONUP, WM_RBUTTONUP, WM_LBUTTONDBLCLK = 0x0202, 0x0205, 0x0203
@@ -308,6 +310,31 @@ class TrayIcon:
         self.nid.uFlags = NIF_TIP
         self.shell.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(self.nid))
         self.nid.uFlags = flags
+
+    def notify(self, title, text, info_flags=0):
+        """弹一条托盘气泡（Win10/11 会进通知中心）。
+
+        用 Shell_NotifyIcon 的 NIF_INFO，不需要额外的通知 API、也不用注册
+        AppUserModelID——代价是在「专注助手」开启时可能被静音，这属于系统
+        行为，我们不绕。同一条提醒由调用方负责只发一次，否则每次检查都会弹。
+
+        返回是否成功提交。失败不抛异常：提醒只是锦上添花，不该影响主流程。
+        """
+        if not self.added:
+            return False
+        try:
+            self.nid.uFlags = NIF_INFO
+            self.nid.szInfoTitle = (title or "")[:63]
+            self.nid.szInfo = (text or "")[:255]
+            self.nid.dwInfoFlags = info_flags
+            ok = bool(self.shell.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(self.nid)))
+        except Exception:
+            ok = False
+        finally:
+            # 恢复原 flags：气泡字段只在这一次 NIM_MODIFY 里有效，
+            # 否则后续 set_tip 之类的调用会带上一堆无意义字段
+            self.nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+        return ok
 
     def icon_rect(self):
         """返回托盘图标在屏幕上的矩形 (x, y, w, h)；失败返回 None。

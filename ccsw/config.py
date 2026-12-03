@@ -36,6 +36,9 @@ DEFAULT_CONFIG = {
     "max_models": 3,
     "sort_by": "cost",    # cost = 按金额，tokens = 按 Token 用量
     "theme": "dark",
+    # 运行期复查版本的间隔（分钟）。0 = 只保留启动时那一次和菜单手动入口。
+    # 默认 6 小时：挂件常驻数天，查得太勤没意义；不查又等于永不更新。
+    "update_check_minutes": 360,
     "monitor": 0,
     "x": None,
     "y": None,

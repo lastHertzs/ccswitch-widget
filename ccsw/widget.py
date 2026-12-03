@@ -7,6 +7,7 @@
 
 import ctypes
 import math
+import random
 import threading
 import time
 import webbrowser
@@ -48,9 +49,16 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         self.fx = RateCache()
         self.fx_rate, self.fx_kind = resolve_fx(self.cfg, self.fx)
         self._fx_poll = 0
-        # 版本检查：只在启动后查一次，结果留在内存里给菜单和页脚用
+        # 版本检查：启动查一次，之后按 update_check_minutes 周期复查
+        # （挂件常驻数天，只在启动查一次等于永不复查）
         self.upd = UpdateChecker()
         self._upd_poll = 0
+        # 已经用气泡提醒过的版本号。同一版本只弹一次，否则每轮复查都弹，
+        # 用户会把它当成骚扰直接关掉通知。
+        self.upd_notified = None
+        # 手动检查是否正在进行：页脚据此临时显示「检查中…」。
+        # 用它而不是气泡做即时反馈——气泡只留给结果，0.4 秒连弹两条太吵。
+        self.upd_probing = False
         # 更新下载状态：UI 线程读，下载线程写，只读几个标量不需要锁
         self.upd_downloading = False
         self.upd_progress = 0.0
@@ -178,6 +186,8 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         self._init_fx()
         # 版本检查再晚一点，避免和汇率抢带宽、也避开启动瞬间的忙碌期
         self.root.after(2500, self._init_update)
+        # 周期复查单独排一条链，与 tick 无关
+        self._schedule_update()
         # 托盘图标在窗口映射后初始化，保证 hwnd 稳定
         self.root.after(120, self._init_tray)
         interval = max(3, int(self.cfg.get("refresh_seconds", 5))) * 1000
@@ -231,26 +241,120 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
     # ---------- 版本检查 ----------
     def _init_update(self):
         """启动后查一次有没有新版。查不到就静默，绝不打扰用户。"""
+        self._upd_poll = 0
         self.upd.check_async()
         self.root.after(400, self._poll_update)
 
-    def _poll_update(self):
+    def _schedule_update(self):
+        """排下一次周期复查。
+
+        单独一条 after 链，不塞进 5 秒的 tick：tick 是刷数据的，让版本检查
+        蹭它的频率既浪费请求也难调间隔。间隔按 update_check_minutes 取，
+        再叠一点随机抖动——所有用户同一时刻复查会形成对 GitHub 的尖峰，
+        虽然 feed 不计配额，但没必要在整点撞一起。
+        """
+        minutes = self.cfg.get("update_check_minutes", 360)
+        try:
+            minutes = max(0, int(minutes))
+        except (TypeError, ValueError):
+            minutes = 360
+        if minutes <= 0:
+            # 0 = 关闭周期复查，只留启动时那一次和菜单里的手动入口
+            return
+        jitter = random.uniform(-0.05, 0.05) * minutes
+        delay = int((minutes * 60 + jitter) * 1000)
+        self.root.after(max(60_000, delay), self._periodic_update)
+
+    def _periodic_update(self):
+        """周期复查：查到新版按需提示，然后立刻排下一轮。
+
+        必须排下一轮再查——check_async 里结果未回时 "checking" 为真，
+        若把排期放在查完之后，一次网络超时就会让整条链断掉。
+        """
+        self._schedule_update()
+        self._upd_poll = 0
+        self.upd.check_async()
+        self.root.after(400, lambda: self._poll_update(bubble=True))
+
+    def _poll_update(self, bubble=False):
+        """等检查结果。bubble=True 表示这是运行期（周期复查）发起的查询，
+        查出新版值得弹一次气泡；启动时那次不弹——页脚已经写着了，
+        每次开机都弹一遍就等于把开机自启变成弹窗广告。"""
         if not self.upd.checking:
             if self.upd.checked:
-                self.apply_update()
+                self.apply_update(bubble=bubble)
             return
         self._upd_poll += 1
         # 单请求 6s 超时，最多等 12 秒
         if self._upd_poll < 30:
-            self.root.after(400, self._poll_update)
+            self.root.after(400, lambda: self._poll_update(bubble))
+        else:
+            # 超时放弃：清掉手动标记与「检查中」态，否则下一次周期复查会
+            # 莫名其妙弹一句「已是最新版本」，用户完全没点过任何东西
+            if self.upd.consume_manual():
+                self.upd_probing = False
+                self.draw()
 
-    def apply_update(self):
-        """版本状态变化后重绘。只有真的发现新版才值得一提。"""
-        if self.upd.newer():
-            self.draw()
-            self._update_tray_tip()
-            if getattr(self, "menu_open", False):
-                self.draw_menu()
+    def apply_update(self, bubble=False):
+        """版本状态变化后重绘。只有真的发现新版才值得一提。
+
+        bubble=True 表示这次查询来自运行期（周期复查或手动），查出新版值得
+        弹一次气泡。启动时那次传 False——页脚已经写着「新版本 vX」了，
+        每次开机都弹一遍等于把开机自启做成弹窗广告。
+        """
+        manual = self.upd.consume_manual()
+        self.upd_probing = False
+        if not self.upd.newer():
+            # 手动查过、结果是最新 -> 得回一句话，否则用户会以为点了没反应
+            if manual:
+                self.notify_tray("已是最新版本",
+                                 f"当前 v{__version__}，没有可更新内容。")
+                self.draw()
+            return
+        latest, _err, _checked = self.upd.state()
+        self.draw()
+        self._update_tray_tip()
+        if getattr(self, "menu_open", False):
+            self.draw_menu()
+        # 无论这次弹不弹，都要记下「这个版本已告知过」。
+        # 这一点是关键：否则开机时页脚静默显示新版、6 小时后周期复查又补弹
+        # 一遍气泡，用户会觉得这软件在背后偷偷提醒他。
+        if manual:
+            # 手动点的必须每次都回应——用户正等着这声答复，
+            # 拿「已经提醒过」当理由保持沉默，会让人以为按钮坏了
+            self.upd_notified = latest
+            self.notify_tray(f"发现新版本 {latest}",
+                             "点击页脚「点此更新」即可下载安装。")
+        elif self.upd_notified != latest:
+            self.upd_notified = latest
+            if bubble:
+                self.notify_tray(f"发现新版本 {latest}",
+                                 "点击页脚「点此更新」即可下载安装。")
+
+    def notify_tray(self, title, text):
+        """走托盘气泡提示。托盘没建起来（极少数环境）就安静放弃。"""
+        tray = getattr(self, "tray", None)
+        if not tray:
+            return False
+        try:
+            return tray.notify(title, text)
+        except Exception:
+            return False
+
+    def check_update_manual(self):
+        """菜单里的「检查更新」：强制重拉 feed，不看任何缓存。
+
+        点了必须立刻有反应。这里把页脚临时切成「检查中…」并重绘——
+        用气泡做这个即时反馈太吵（0.4 秒后结果气泡就来了），
+        页脚本来就是版本信息的常显位置，切换文案最自然。
+        """
+        self._upd_poll = 0
+        if self.upd.checking:
+            return
+        self.upd_probing = True
+        self.draw()
+        self.upd.check_async(manual=True)
+        self.root.after(400, lambda: self._poll_update(bubble=True))
 
     def open_releases(self):
         """打开 Release 页面。更新链路失败时的兜底——用户还能手动下载。"""
@@ -932,6 +1036,14 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
             w_msg = self.measure(msg, FONT["xxs"], family=FONT_FAMILY)
             self._footer_hit = (W - DESIGN["pad"] - w_msg - 4, y - 11,
                                 W - DESIGN["pad"] + 4, y + 11)
+        elif self.upd_probing:
+            # 手动检查中：占住右段，告诉用户「正在查」。
+            # 这条必须排在「有新版本」之前——用户刚点完按钮，
+            # 屏幕上还是旧结论，会以为没生效。
+            msg = "检查更新中…"
+            self.text(W - DESIGN["pad"], y, msg, FONT["xxs"], t["muted"],
+                      anchor="e")
+            self._footer_hit = None
         elif self.upd.newer() and latest:
             pre, post = "新版本 ", "  ·  点此更新"
             w_pre = self.measure(pre, FONT["xxs"], family=FONT_FAMILY)

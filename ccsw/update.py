@@ -83,7 +83,12 @@ def parse_feed(xml_text):
 
 
 class UpdateChecker:
-    """进程内检查结果缓存。写在校验线程，读在 UI 线程，用锁隔离。"""
+    """进程内检查结果缓存。写在校验线程，读在 UI 线程，用锁隔离。
+
+    可以反复 check：每次都是一次真实的网络请求，结果原地覆盖。
+    挂件常驻数天，只在启动时查一次就等于永远不查——所以周期复查和
+    菜单里的「检查更新」都走这里。
+    """
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -91,6 +96,9 @@ class UpdateChecker:
         self._error = None
         self._checked = False
         self._checking = False
+        # 本次检查是不是用户主动点的。完成时由 UI 线程 consume_manual() 取走，
+        # 决定要不要给一句「已是最新版本」——点了没动静，比没这个按钮更伤。
+        self._manual = False
 
     def state(self):
         """返回 (latest, error, checked)。"""
@@ -108,18 +116,28 @@ class UpdateChecker:
             return self._checked
 
     def check(self):
-        """阻塞查一次。返回是否成功拿到 tag。"""
+        """阻塞查一次。返回是否成功拿到 tag。
+
+        失败时**不清空**上一次拿到的 tag：网络抖一下不该让页脚已经开始
+        显示的「新版本 v0.2.4」忽然消失。只记 error 供调用方决定要不要提示。
+        """
         try:
             req = urllib.request.Request(
                 FEED_URL,
                 headers={"User-Agent": f"ccswitch-widget/{__version__}"},
             )
+            # 周期性复查必须绕过任何中间缓存，否则 CDN 给的旧 feed
+            # 会让「运行中拉更新」这个需求完全落空。
+            req.add_header("Cache-Control", "no-cache")
             with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
                 body = resp.read().decode("utf-8", "replace")
             tag = parse_feed(body)
             with self._lock:
-                self._latest = tag
-                self._error = None if tag else "feed 中没有 release 记录"
+                if tag:
+                    self._latest = tag
+                    self._error = None
+                else:
+                    self._error = "feed 中没有 release 记录"
                 self._checked = True
             return bool(tag)
         except Exception as exc:
@@ -128,12 +146,17 @@ class UpdateChecker:
                 self._checked = True
             return False
 
-    def check_async(self):
-        """后台检查，不阻塞 UI。已在检查中则返回 None。"""
+    def check_async(self, manual=False):
+        """后台检查，不阻塞 UI。已在检查中则返回 None。
+
+        manual=True 表示用户主动点的。此时即使已有结果也强制重拉——
+        读缓存等于点了没反应，而这正是这个入口存在的意义。
+        """
         with self._lock:
             if self._checking:
                 return None
             self._checking = True
+            self._manual = bool(manual)
 
         def run():
             try:
@@ -145,6 +168,17 @@ class UpdateChecker:
         t = threading.Thread(target=run, name="update-check", daemon=True)
         t.start()
         return t
+
+    def consume_manual(self):
+        """取走「本次是手动触发」标记，取完即清。
+
+        UI 线程在检查结束后调一次：拿到 True 就说明该回一句结果，
+        避免用户点了菜单却什么都不发生。
+        """
+        with self._lock:
+            was = self._manual
+            self._manual = False
+            return was
 
     def newer(self):
         """当前是否落后于远端。没查过、查失败、版本一致都返回 False。"""
