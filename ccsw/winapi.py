@@ -81,6 +81,10 @@ class ScaledCanvas:
         return self._canvas.create_rectangle(*self._coords(xy), **kw)
 
     def create_oval(self, *xy, **kw):
+        # 与 create_line / create_arc 对齐：描边宽度也要随 DPI 缩放，
+        # 否则高 DPI 下线性图标的圆环会比旁边的线细一截。
+        if "width" in kw:
+            kw["width"] = max(1, round(kw["width"] * self.scale))
         return self._canvas.create_oval(*self._coords(xy), **kw)
 
     def create_arc(self, *xy, **kw):
@@ -89,6 +93,8 @@ class ScaledCanvas:
         return self._canvas.create_arc(*self._coords(xy), **kw)
 
     def create_polygon(self, *xy, **kw):
+        if "width" in kw:
+            kw["width"] = max(1, round(kw["width"] * self.scale))
         return self._canvas.create_polygon(*self._coords(xy), **kw)
 
     def __getattr__(self, name):

@@ -668,6 +668,30 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
             fill=color or self.theme["text"],
         )
 
+    def draw_pin_button(self):
+        """头部图钉按钮：切换置顶。
+
+        旧画法「空心环 + 竖杆 + 底座横杠」读起来是奖杯，加上 18px 发光圆底
+        让一个次要控件成了头部最重的一块。现在改成与 × 同款的 2px 线性图钉：
+        圆头 + 收尖的针，没有底座；状态由右上角圆点的「有 / 无」表达，
+        不靠明度，也因此不再动用 accent 金色（金色只留给主数据 $ 金额）。
+        """
+        c, t = self.canvas, self.theme
+        pinned = bool(self.cfg.get("always_on_top", True))
+        px1, py1, px2, py2 = self.pin_rect()
+        pcx, pcy = (px1 + px2) / 2, (py1 + py2) / 2
+        if self._pin_hover:
+            rounded_rect(c, px1, py1, px2, py2, 8, t["hover"])
+        pin_color = t["text"] if self._pin_hover else t["faint"]
+        c.create_oval(pcx - 3.4, pcy - 7.9, pcx + 3.4, pcy - 1.1,
+                      outline=pin_color, width=2)
+        c.create_polygon(pcx - 1.3, pcy - 1.5, pcx + 1.3, pcy - 1.5,
+                         pcx, pcy + 6, fill="", outline=pin_color, width=2)
+        if pinned:
+            # 与 LIVE 同为 cache 青绿：头部右侧的「信号」自成一组
+            c.create_oval(pcx + 3.7, pcy - 10.3, pcx + 9.3, pcy - 4.7,
+                          fill=t["cache"], outline="")
+
     def draw_sort_button(self):
         """「模型明细」右侧的排序下拉：可点区域 + 当前排序 + 下拉箭头。
 
@@ -748,19 +772,7 @@ class UsageWidget(MenuMixin, PopupMixin, SortMixin):
         d = (self.data or {}).get("date", date.today().isoformat())
         self.text(40, 51, d, FONT["xxs"], t["muted"])
         self.text(DESIGN_W - 84, 35, "LIVE", FONT["xxs"], t["cache"], "bold", "e")
-        # 图钉按钮：切换置顶；钉住时高亮并显示发光底，松开时暗淡
-        pinned = bool(self.cfg.get("always_on_top", True))
-        px1, py1, px2, py2 = self.pin_rect()
-        pcx, pcy = (px1 + px2) / 2, (py1 + py2) / 2
-        if self._pin_hover:
-            rounded_rect(c, px1, py1, px2, py2, 8, t["hover"])
-        if pinned:
-            c.create_oval(pcx - 9, pcy - 9, pcx + 9, pcy + 9,
-                          fill=mix_color(t["card"], t["accent"], 0.16), outline="")
-        pin_color = t["accent"] if pinned else (t["text"] if self._pin_hover else t["faint"])
-        c.create_oval(pcx - 4, pcy - 6, pcx + 4, pcy + 2, outline=pin_color, width=2)
-        c.create_line(pcx, pcy + 1, pcx, pcy + 7, fill=pin_color, width=2)
-        c.create_line(pcx - 4, pcy + 7, pcx + 4, pcy + 7, fill=pin_color, width=2)
+        self.draw_pin_button()
         # 右上角 × 收进托盘
         bx1, by1, bx2, by2 = self.close_rect()
         cx, cy = (bx1 + bx2) / 2, (by1 + by2) / 2

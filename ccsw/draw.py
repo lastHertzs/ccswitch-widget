@@ -46,9 +46,12 @@ def menu_icon(c, x, y, kind, color):
                      style="arc", outline=color, width=2)
         c.create_polygon(x + 3, y - 9, x + 9, y - 7, x + 7, y - 1, fill=color)
     elif kind == "pin":
-        c.create_oval(x - 3, y - 7, x + 3, y - 1, outline=color, width=2)
-        c.create_line(x, y - 1, x, y + 7, fill=color, width=2)
-        c.create_line(x - 4, y + 7, x + 4, y + 7, fill=color, width=2)
+        # 与 widget.py 头部图钉同一套画法：圆头 + 收尖的针，没有底座横杠。
+        # 旧版那三笔（空心环 / 竖杆 / 底横）在 12px 里读成奖杯，别再复用。
+        # 菜单项自带选中态，这里不画右上角的状态点。
+        c.create_oval(x - 3, y - 6.5, x + 3, y - 0.5, outline=color, width=2)
+        c.create_polygon(x - 1.2, y - 1, x + 1.2, y - 1, x, y + 6,
+                         fill="", outline=color, width=2)
     elif kind == "power":
         c.create_arc(x - 6, y - 6, x + 6, y + 6, start=315, extent=270,
                      style="arc", outline=color, width=2)
