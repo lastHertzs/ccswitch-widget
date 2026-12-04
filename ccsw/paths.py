@@ -50,3 +50,56 @@ def ensure_data_dir():
     except OSError:
         pass
     return d
+
+
+def sweep_mei_leftovers(root=None, template=None):
+    """清掉本程序在 %TEMP% 里留下的 _MEI* 解包残留，返回 (删掉个数, 释放字节数)。
+
+    背景：v0.2.6 及更早用 PyInstaller 单文件打包，每次启动都要把 994 个文件
+    解压到 %TEMP%\\_MEIxxxxx。正常退出时 bootloader 会自己删掉，但被强杀、
+    崩溃、或解压中途失败时就会留下一个目录。实测这台开发机上攒了 85 个本程序
+    的残留，合计 2.3 GB —— 用户的机器只会更多，而且他们完全不知道。
+
+    v0.2.7 换成目录式打包后不再产生新的残留，这个函数只为清理历史遗留。
+
+    **必须精准识别**：%TEMP% 里同名格式的目录属于所有 PyInstaller 程序
+    （实测同机还有 16 个别家的）。删除他人目录是彻头彻尾的数据破坏，
+    所以判据是「目录里有 config.example.json，且内容与本程序模板逐字节相同」
+    —— 这个文件只有本程序会放，指纹唯一。宁可漏删，不可错删。
+
+    任何 OSError 都吞掉：清理是尽力而为，删不掉（文件被占用）不该影响启动。
+    """
+    import shutil
+
+    if root is None:
+        root = Path(os.environ.get("TEMP") or os.environ.get("TMP") or ".")
+    if template is None:
+        template = resource_dir() / "config.example.json"
+    try:
+        want = template.read_bytes()
+    except OSError:
+        return (0, 0)      # 拿不到指纹就不敢删，直接放弃
+
+    removed = freed = 0
+    try:
+        candidates = list(Path(root).glob("_MEI*"))
+    except OSError:
+        return (0, 0)
+
+    for d in candidates:
+        try:
+            if not d.is_dir():
+                continue
+            probe = d / "config.example.json"
+            # 只认内容一致的：残缺目录里往往没有这个文件，也就删不到，
+            # 但它们通常是几 MB 的小目录，留着无害
+            if not probe.is_file() or probe.read_bytes() != want:
+                continue
+            size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+            shutil.rmtree(d)
+            removed += 1
+            freed += size
+        except OSError:
+            continue       # 单个目录失败不影响其余
+    return (removed, freed)
+

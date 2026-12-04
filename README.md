@@ -617,7 +617,8 @@ git push origin v0.2.0
 校验版本号与 tag 一致
   → ast 检查 3.9–3.13 语法兼容
   → 冒烟测试
-  → PyInstaller 打包 dist/CCSwitchWidget.exe
+  → PyInstaller 打包 dist/CCSwitchWidget/（目录式）
+  → 校验 _internal 里有解释器与 tcl/tk
   → Inno Setup 编译安装包
   → 重命名为固定的 CCSwitchWidget-setup.exe
   → 发布 Release（自动生成变更说明）
@@ -628,7 +629,7 @@ Release 里只有一个附件 `CCSwitchWidget-setup.exe`。
 ### 本地构建
 
 ```bash
-# 1. 打包 exe（需要 Python 3.9+ 与 pyinstaller）
+# 1. 打包（需要 Python 3.9+ 与 pyinstaller）
 python -m pip install --upgrade pyinstaller
 python -m PyInstaller --noconfirm --clean ccswitch-widget.spec
 
@@ -641,8 +642,10 @@ ver=$(python -c "import ccsw; print(ccsw.__version__)")
 "$ISCC" "//DAppVersion=$ver" installer/setup.iss
 
 # 3. 产物
-# dist/CCSwitchWidget.exe            12MB，单文件，无需 Python
-# dist/CCSwitchWidget-0.1.0-setup.exe
+# dist/CCSwitchWidget/                目录式产物（约 20MB）
+#   ├─ CCSwitchWidget.exe             启动器，约 2MB
+#   └─ _internal/                     解释器、tcl/tk、全部依赖
+# dist/CCSwitchWidget-0.2.7-setup.exe 安装包，约 10MB
 ```
 
 安装包配置在 `installer/setup.iss`。几个关键选择：
@@ -651,10 +654,37 @@ ver=$(python -c "import ccsw; print(ccsw.__version__)")
 - 固定 `AppId` GUID：升级安装识别成同一个软件，不会装成两份
 - `CloseApplications=yes` + `PrepareToInstall` 里 `taskkill`：升级时自动关掉运行中的挂件
 - `UninstallDelete` 只清安装目录，不碰 `%APPDATA%` 里的用户配置
+- `[Files]` 必须 `recursesubdirs createallsubdirs`，把 `_internal` 整个带进去
 
-### 关于 exe 体积
+### 为什么是目录式而不是单文件（v0.2.7）
 
-exe 约 12MB，里面是整个 Python 解释器和标准库。这是「用户不装 Python」必须付的成本。
+v0.2.6 及更早用 onefile：整个解释器塞进一个 exe，每次启动先自解压 994 个文件到
+`%TEMP%\_MEIxxxxx`，再从那里加载 `python3XX.dll`。实测有两个硬伤：
+
+| | onefile | onedir |
+|---|---|---|
+| 启动耗时 | 5.6s | **0.65s** |
+| 每次启动解包 | 994 个文件 | 无 |
+| `%TEMP%` 残留 | 每次 +1 个目录 | 无 |
+
+慢还不是最要命的。解包期间 `python3XX.dll` 是**边写边可见**的：实测 3680ms 时文件已存在
+但只有 5,660,672 字节，3738ms 才写满 6,945,272 字节；而它依赖的 `ucrtbase.dll` 到 3814ms
+才落盘——比 python DLL 还晚 76ms。中间这段窗口里任何一次 `LoadLibrary` 都返回 126：
+
+```
+Failed to load Python DLL "C:\Users\...\Temp\_MEI174522\python312.dll".
+LoadLibrary: 找不到指定的模块。
+```
+
+解包被中断（杀毒扫描、磁盘忙、进程被杀）时同理，只留下一个残缺目录。用户报的正是这条错误。
+改成目录式后没有自解压这一步，双击即加载，这类失败整个消失。
+
+`tools/repair_mei_leftovers.py` 可以清掉旧版留下的残留（只认本程序的，不会碰别人的）。
+
+### 关于体积
+
+目录式产物约 20MB，压成安装包约 10MB，里面是整个 Python 解释器和标准库。
+这是「用户不装 Python」必须付的成本。启动器 exe 本身只有 2MB。
 
 想再瘦身可以试 UPX，但**不建议**：压缩后极易触发杀毒误报，省下的几 MB 不值得换来「下载完就被 Windows Defender 删掉」。
 

@@ -24,6 +24,7 @@ UI 采用「设计稿像素(design px) + 缩放层」体系：
 
 import faulthandler
 import sys
+import threading
 import traceback
 
 
@@ -74,6 +75,28 @@ def _enable_hard_crash_log():
         return None
 
 
+def _sweep_leftovers_async():
+    """后台清掉旧版单文件打包留下的 _MEI* 残留。
+
+    放后台线程：85 个目录、2.3 GB 的删除要好几秒，压在主线程上会直接
+    拖慢启动——而这段清理对本次运行毫无必要，纯属给用户回收磁盘。
+
+    daemon=True：清理中途用户关掉程序，线程跟着走，不会吊住进程。
+    函数内部已经把 OSError 全吞了，这里再包一层只是防御性地兜底。
+    """
+    def work():
+        try:
+            from ccsw.paths import sweep_mei_leftovers
+            sweep_mei_leftovers()
+        except Exception:
+            pass
+
+    try:
+        threading.Thread(target=work, name="mei-sweep", daemon=True).start()
+    except Exception:
+        pass
+
+
 def main():
     try:
         from ccsw.winapi import (
@@ -87,6 +110,9 @@ def main():
 
         # 放在单实例判定之后：第二个实例不该去碰日志文件
         _crash_log = _enable_hard_crash_log()   # noqa: F841  必须持有到进程结束
+
+        # 同理放在单实例之后：只有真正要跑的那份才去删垃圾
+        _sweep_leftovers_async()
 
         from ccsw.widget import UsageWidget
         enable_dpi_awareness()   # 必须在 Tk() 之前

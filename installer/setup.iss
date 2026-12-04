@@ -8,6 +8,10 @@
 ;      不该因为重装就没了。要彻底清干净会单独问。
 ;   4. CloseApplications=yes —— 升级时自动关闭正在运行的挂件，
 ;      否则 exe 被占用导致覆盖失败。
+;   5. 分发物是目录而非单文件（v0.2.7 起）。app 目录里 CCSwitchWidget.exe
+;      旁边有一个 _internal\ 子目录，里面是解释器与全部依赖。单文件版每次
+;      启动都要自解压到 %TEMP%，慢且在解压中断时报「找不到 python3XX.dll」。
+;      千万不要把 [Files] 改回只拷 exe —— 那样装出来的程序双击必然弹缺 DLL。
 
 #define AppName "CC Switch 用量挂件"
 #define AppShortName "CCSwitchWidget"
@@ -59,7 +63,10 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Name: "startupicon"; Description: "开机自动启动"; GroupDescription: "附加任务:"; Flags: unchecked
 
 [Files]
-Source: "..\dist\{#AppShortName}.exe"; DestDir: "{app}"; Flags: ignoreversion
+; 递归拷整个 onedir 产物：CCSwitchWidget.exe + _internal\（解释器、tcl/tk、依赖 DLL）。
+; recursesubdirs 与 createallsubdirs 缺一不可，否则 _internal 里的子目录会被漏掉，
+; 装完就是一个「有 exe 但缺 DLL」的空壳。
+Source: "..\dist\CCSwitchWidget\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
 
 [Icons]

@@ -109,6 +109,19 @@ jobs:
           assert "_tray_events" in inspect.getsource(widget_mod.UsageWidget), \
               "缺少托盘事件队列：托盘消息必须先在 deque 里排队，不能同步处理"
 
+          # 打包必须是目录式（v0.2.7）。单文件每次启动自解压 994 个文件到 %TEMP%，
+          # 期间 python3XX.dll 边写边可见、依赖的 ucrtbase.dll 更晚落盘，
+          # LoadLibrary 返回 126 -> 「Failed to load Python DLL ... 找不到指定的模块」。
+          # 这条断言卡住 spec，防止哪天为了「单文件好看」又改回去。
+          spec = open("ccswitch-widget.spec", encoding="utf-8").read()
+          assert "COLLECT(" in spec, "spec 必须是 onedir（缺 COLLECT）"
+          assert "exclude_binaries=True" in spec, "spec 缺少 exclude_binaries=True"
+          assert "runtime_tmpdir" not in spec, "runtime_tmpdir 是单文件专用参数"
+
+          iss = open("installer/setup.iss", encoding="utf-8").read()
+          assert "recursesubdirs" in iss and "createallsubdirs" in iss, \
+              "安装器必须递归拷贝 _internal，否则装完只有 exe 没有依赖"
+
           print("smoke OK", ccsw.__version__)
           PY
           python .smoke.py
@@ -118,20 +131,45 @@ jobs:
         shell: bash
         run: python -m pip install --upgrade pip pyinstaller
 
-      # PyInstaller 把整个解释器和标准库塞进一个 exe，用户机器无需 Python。
-      # 产物：dist/CCSwitchWidget.exe
+      # PyInstaller 把整个解释器和标准库放进产物，用户机器无需 Python。
+      # 产物是目录：dist/CCSwitchWidget/CCSwitchWidget.exe + _internal/
       - name: 打包 exe
         shell: bash
         run: |
           python -m PyInstaller --noconfirm --clean ccswitch-widget.spec
-          ls -lh dist/CCSwitchWidget.exe
-          # 体积异常说明依赖漏了或打进去了不该有的东西，早点炸掉
-          size=$(stat -c%s dist/CCSwitchWidget.exe)
-          echo "size=$size"
-          if [ "$size" -lt 5000000 ]; then
-            echo "::error::exe 只有 $size 字节，疑似打包不完整"
+          ls -lh dist/CCSwitchWidget/ | head -20
+          du -sh dist/CCSwitchWidget/
+
+          exe=dist/CCSwitchWidget/CCSwitchWidget.exe
+          if [ ! -f "$exe" ]; then
+            echo "::error::没有生成 $exe"
             exit 1
           fi
+
+          # 目录式的 exe 本身就是个 2MB 左右的启动器，库都在 _internal。
+          # 若它涨到 10MB+，说明 exclude_binaries 没生效、退回了单文件。
+          size=$(stat -c%s "$exe")
+          echo "exe=$size"
+          if [ "$size" -gt 6000000 ]; then
+            echo "::error::exe 有 $size 字节，疑似退回单文件打包（应为约 2MB）"
+            exit 1
+          fi
+
+          # _internal 里必须真有解释器。缺了它装出来的程序双击只弹一个 Error 框。
+          python3_dll=$(ls dist/CCSwitchWidget/_internal/python3*.dll 2>/dev/null | head -1)
+          if [ -z "$python3_dll" ]; then
+            echo "::error::_internal 下没有 python3*.dll，安装后必然报「找不到指定的模块」"
+            exit 1
+          fi
+          echo "interpreter=$python3_dll"
+
+          for must in _internal/tcl86t.dll _internal/_tkinter.pyd _internal/tray.ico; do
+            if [ ! -f "dist/CCSwitchWidget/$must" ]; then
+              echo "::error::缺文件 $must"
+              exit 1
+            fi
+          done
+          echo "onedir 产物自检通过"
 
       # Inno Setup 随 windows-latest 预装，直接调用即可。
       # 版本号从 ccsw/__init__.py 取，避免和 tag 校验之间出现偏差。
@@ -146,9 +184,24 @@ jobs:
           echo "ISCC=$iscc  version=$ver"
           "$iscc" "//DAppVersion=$ver" installer/setup.iss
           ls -lh dist/*.exe
+
+          # 安装包体积下限：目录式产物约 20MB 原始文件，lzma2 压完通常 8~12MB。
+          # 掉到 2MB 以下说明 _internal 没被递归进去——那包装出来就是个空壳。
+          setup="dist/CCSwitchWidget-${ver}-setup.exe"
+          if [ ! -f "$setup" ]; then
+            echo "::error::没有生成 $setup"
+            exit 1
+          fi
+          ssize=$(stat -c%s "$setup")
+          echo "setup=$ssize"
+          if [ "$ssize" -lt 3000000 ]; then
+            echo "::error::安装包只有 $ssize 字节，疑似没把 _internal 打进去"
+            exit 1
+          fi
+
           # 资产名必须固定为 CCSwitchWidget-setup.exe：
           # 程序的 releases/latest/download/CCSwitchWidget-setup.exe 依赖它。
-          cp "dist/CCSwitchWidget-${ver}-setup.exe" dist/CCSwitchWidget-setup.exe
+          cp "$setup" dist/CCSwitchWidget-setup.exe
           ls -lh dist/CCSwitchWidget-setup.exe
 
       - name: 发布 Release
